@@ -200,6 +200,20 @@ function resolveMacUsbSerialPort(serial, ioreg = runIoreg) {
 }
 
 export function resolveUsbSerialPort({ serial }, { platform = process.platform, ioreg = runIoreg, env = process.env } = {}) {
+  // A board with two USB ports lists both serials: the first one attached wins.
+  if (Array.isArray(serial)) {
+    const serials = serial.filter(Boolean)
+    if (serials.length <= 1) return resolveUsbSerialPort({ serial: serials[0] || '' }, { platform, ioreg, env })
+    let lastError
+    for (const candidate of serials) {
+      try {
+        return resolveUsbSerialPort({ serial: candidate }, { platform, ioreg, env })
+      } catch (error) {
+        lastError = error
+      }
+    }
+    throw lastError
+  }
   if (!serial) throw new Error('A USB serial number is required to locate the board; /dev paths are not accepted.')
   // GEA_SERIAL_DEVICES replaces OS enumeration everywhere (see detectSerialDevices);
   // resolution honors it with the same exact-serial rule, so a declared device list
@@ -281,11 +295,11 @@ export async function waitForSerialPort({
     }
     const elapsed = (Date.now() - startedAt) / 1000
     if (timeoutSeconds > 0 && elapsed >= timeoutSeconds) {
-      const where = port ? ` at ${port}` : serial ? ` with USB serial ${serial}` : ''
+      const where = port ? ` at ${port}` : serial.length ? ` with USB serial ${[].concat(serial).join(' or ')}` : ''
       throw new Error(`Timed out waiting for ${label}${where}.`)
     }
     if (Date.now() >= nextLog) {
-      const where = port ? ` at ${port}` : serial ? ` with USB serial ${serial}` : ''
+      const where = port ? ` at ${port}` : serial.length ? ` with USB serial ${[].concat(serial).join(' or ')}` : ''
       log(`Waiting for ${label}${where}...`)
       nextLog = Date.now() + 5000
     }

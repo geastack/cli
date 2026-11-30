@@ -376,7 +376,7 @@ export function resolveAppSourcePath(root, source) {
 // Targets whose build consumes per-target gea.targets.<target>.nativeSources,
 // gea.targets.<target>.providers (runtime implementations a package requires,
 // staged with the executable). The other targets take gea.nativeSources only.
-const TARGET_NATIVE_SOURCE_TARGETS = ['windows', 'ios', 'tvos']
+const TARGET_NATIVE_SOURCE_TARGETS = ['windows', 'ios', 'tvos', 'android']
 // Targets whose build passes gea.targets.<target>.tsconfig (the TypeScript
 // project the compiler reads the program under) to the compiler.
 const TARGET_TSCONFIG_TARGETS = ['windows', 'ios', 'tvos', 'macos']
@@ -430,7 +430,7 @@ export function normalizeDefines(raw) {
 
 
 function emptyTargetConfig() {
-  return { nativeSources: [], providers: {}, tsconfig: '', nativeIncludeDirectories: [], nativeSystemLibraries: [], nativeResources: {}, nativeLibraries: [], frameworks: [], ldFragments: [], componentDirs: [], componentRequires: [], linkOptions: [], embedFiles: {}, partitions: null, partitionsByTarget: {}, sdkconfig: '', psram: null, flashFreq: 0, display: null, boardSettings: {}, prebuild: '', output: '' }
+  return { nativeSources: [], providers: {}, tsconfig: '', nativeIncludeDirectories: [], nativeSystemLibraries: [], nativeResources: {}, nativeLibraries: [], frameworks: [], ldFragments: [], componentDirs: [], componentRequires: [], linkOptions: [], embedFiles: {}, partitions: null, partitionsByTarget: {}, sdkconfig: '', psram: null, flashFreq: 0, display: null, boardSettings: {}, prebuild: '', output: '', geapp: null }
 }
 
 function normalizeStringList(raw) {
@@ -522,7 +522,11 @@ function normalizeTargetConfig(raw) {
       display: value.display && typeof value.display === 'object' && !Array.isArray(value.display) ? { ...value.display } : null,
       boardSettings: normalizeBoardSettings(value.boards),
       prebuild: typeof value.prebuild === 'string' ? value.prebuild.trim() : '',
-      output: typeof value.output === 'string' && value.output.trim() ? normalizeManifestRelativePath(value.output) : ''
+      output: typeof value.output === 'string' && value.output.trim() ? normalizeManifestRelativePath(value.output) : '',
+      // Installable programs: { host: true } makes this app Home, the firmware
+      // that loads them (it then carries every engine feature, and the
+      // capabilities named here, for the programs it runs).
+      geapp: value.geapp && typeof value.geapp === 'object' && !Array.isArray(value.geapp) ? { ...value.geapp } : null
     }
   }
   return configs

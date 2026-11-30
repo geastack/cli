@@ -95,7 +95,19 @@ export function resolveBoardSelection({
   }
   let port = ''
   let host = ''
-  const usbSerial = usb.serial || ''
+  // A board with two USB ports (its chip's own USB-JTAG and a UART bridge)
+  // has two serials; `serial` may list both, and the one attached is used.
+  const usbSerials = (Array.isArray(usb.serial) ? usb.serial : [usb.serial]).filter(Boolean).map(String)
+  let usbSerial = usbSerials[0] || ''
+  if (usbSerials.length > 1 && needs.usbPort && !deferUsbPort) {
+    for (const candidate of usbSerials) {
+      try {
+        usbSerialResolver({ serial: candidate })
+        usbSerial = candidate
+        break
+      } catch {}
+    }
+  }
   // A serial is still the identity of choice -- it survives replugging and
   // tells two identical boards apart. But some devices publish none at all:
   // the ESP32-S3's built-in USB Serial/JTAG has no iSerialNumber, so every
@@ -192,6 +204,8 @@ export function resolveBoardSelection({
     port,
     host,
     usbSerial,
+    // Every serial the board answers to (two for a board with two USB ports).
+    usbSerials,
     usbRestartAfterFlash: usb.restartAfterFlash || '',
     otaHost: boardTransport(board, 'ota').host || '',
     telnetHost: boardTransport(board, 'telnet').host || board?.telnetHost || targetInfo.telnetHost || '',

@@ -590,6 +590,21 @@ test('a USB-Serial-JTAG board is restarted by its watchdog, not by the reset pin
   assert.equal(held.after, 'no-reset')
 })
 
+test('an ESP32-S31 is reset by the CLI after the write, with the download flag cleared', () => {
+  // esptool's S31 watchdog reset leaves FORCE_DOWNLOAD_BOOT set, so the write
+  // must end without one and the CLI clears the flag and resets the chip.
+  const s31 = flashOptions({}, { idf: { version: { major: 6 } }, selection: { idfTarget: 'esp32s31' } })
+  assert.equal(s31.after, 'no-reset')
+  assert.equal(s31.s31FullReset, true)
+
+  const held = flashOptions({}, { idf: { version: { major: 6 } }, selection: { idfTarget: 'esp32s31' }, noReset: true })
+  assert.equal(held.after, 'no-reset')
+  assert.equal(held.s31FullReset, false)
+
+  const s3 = flashOptions({}, { idf: { version: { major: 6 } }, selection: { idfTarget: 'esp32s3' } })
+  assert.equal(s3.s31FullReset, false)
+})
+
 
 test('USB teardown errors count as success only after every requested image verifies', (t) => {
   const fixture = createFixture(t)

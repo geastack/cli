@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
 
 import { crc32, decodeRgb565Raw, decodeRgb565Rle } from './image.mjs'
+import { CliError } from '../errors.mjs'
 
 // The USB transport: the firmware's GEADEV line protocol over the board's
 // serial console. Requests are `GEADEV <VERB> ...` lines; replies are lines
@@ -336,7 +337,7 @@ export const geadev = {
   drag: (d, x1, y1, x2, y2, steps = 6, delayMs = 24) =>
     d.command(`GEADEV DRAG ${x1} ${y1} ${x2} ${y2} ${steps} ${delayMs}`, ['GEADEV:OK DRAG'], 8000),
   swipe: (d, x, y1, y2) => d.command(`GEADEV SWIPE ${x} ${y1} ${y2}`, ['GEADEV:OK SWIPE', 'GEADEV:ERR SWIPE'], 8000),
-  back: (d) => d.command('GEADEV BACK', ['GEADEV:OK BACK'], 8000),
+  back: (d, delayMs) => d.command(delayMs ? `GEADEV BACK ${delayMs}` : 'GEADEV BACK', ['GEADEV:OK BACK'], 8000),
   key: (d, keyCode) => d.command(`GEADEV KEY ${keyCode}`, ['GEADEV:OK KEY', 'GEADEV:ERR KEY']),
   storageSet: (d, key, value) => d.command(`GEADEV STORAGE SET ${key} ${value}`, ['GEADEV:OK STORAGE', 'GEADEV:ERR STORAGE']),
   setDefault: (d, appId) => d.command(`GEADEV SETDEFAULT ${appId}`, ['GEADEV:OK SETDEFAULT', 'GEADEV:ERR SETDEFAULT']),
@@ -364,6 +365,15 @@ export const geadev = {
     return { vsync: parseKeyValues(raw).value === '1' }
   },
 
+  // Standalone heap tracing (firmware built with CONFIG_HEAP_TRACING_STANDALONE):
+  // `start` begins recording in leak mode, `stop` lists every allocation still
+  // live since the start, with its caller addresses.
+  heapTraceStart: (d) => d.command('GEADEV HEAPTRACE START', ['GEADEV:HEAPTRACE START', 'GEADEV:ERR HEAPTRACE']),
+  async heapTraceStop(d) {
+    const { lines } = await d.collect('GEADEV HEAPTRACE STOP', { data: '\u0000', end: 'GEADEV:HEAPTRACE END', timeoutMs: 60000 })
+    return lines.join('\n')
+  },
+
   async i2cScan(d) {
     const { lines } = await d.collect('GEADEV I2CSCAN', { data: ' ', end: 'GEADEV:I2CSCAN END', timeoutMs: 8000 })
     return lines.filter((line) => line.startsWith('GEADEV:I2CSCAN')).join('\n')
@@ -376,6 +386,53 @@ export const geadev = {
       timeoutMs: 5000
     })
     return { value: Buffer.from(chunks.join(''), 'base64').toString('utf8'), lines }
+  },
+
+  // The installed-app registry (GEADEV APPS, device_control.cpp).
+  async appsVolumes(d) {
+    const { lines } = await d.collect('GEADEV APPS VOLUMES', { data: '\u0000', end: 'GEADEV:APPS VOLUMES OK', error: ['GEADEV:APPS ERR', 'GEADEV:ERR'], timeoutMs: 8000 })
+    return lines
+      .map((line) => geadevFragment(line))
+      .filter((frame) => frame.startsWith('GEADEV:APPS VOLUME ') || frame.startsWith('GEADEV:APPS FLASH '))
+      .map((frame) => {
+        if (frame.startsWith('GEADEV:APPS FLASH ')) return { flashStatus: frame.slice(frame.indexOf('status=') + 7) }
+        const v = parseKeyValues(frame)
+        return { id: v.id, root: v.root, removable: v.removable === '1', readOnly: v.readonly === '1', install: v.install === '1' }
+      })
+  },
+  async appsList(d) {
+    const { lines } = await d.collect('GEADEV APPS LIST', { data: '\u0000', end: 'GEADEV:APPS LIST OK', error: ['GEADEV:APPS ERR', 'GEADEV:ERR'], timeoutMs: 15000 })
+    return lines.map((line) => geadevFragment(line)).filter((frame) => frame.startsWith('GEADEV:APPS APP ') || frame.startsWith('GEADEV:APPS BROKEN ')).join('\n')
+  },
+  appsRescan: (d) => d.command('GEADEV APPS RESCAN', ['GEADEV:APPS RESCAN OK', 'GEADEV:APPS ERR'], 15000),
+  async appsInstall(d, stagedPath) {
+    const frame = await d.command(`GEADEV APPS INSTALL ${stagedPath}`, ['GEADEV:APPS INSTALL OK', 'GEADEV:APPS INSTALL ERR', 'GEADEV:APPS ERR'], 60000)
+    if (!frame.startsWith('GEADEV:APPS INSTALL OK')) throw new CliError(frame.replace(/^GEADEV:APPS (INSTALL )?ERR ?/, '') || frame)
+    return frame
+  },
+  appsReleased: (d) => d.command('GEADEV APPS RELEASED', ['GEADEV:APPS RELEASED OK', 'GEADEV:APPS ERR'], 8000),
+  appsError: (d) => d.command('GEADEV APPS ERROR', ['GEADEV:APPS ERROR OK', 'GEADEV:APPS ERR'], 8000),
+  async appsLaunch(d, id) {
+    const frame = await d.command(`GEADEV APPS LAUNCH ${id}`, ['GEADEV:APPS LAUNCH OK', 'GEADEV:APPS LAUNCH ERR', 'GEADEV:APPS ERR'], 8000)
+    if (!frame.startsWith('GEADEV:APPS LAUNCH OK')) throw new CliError(frame.replace(/^GEADEV:APPS (LAUNCH )?ERR ?/, '') || frame)
+    return frame
+  },
+  async appsMove(d, id, volume) {
+    const frame = await d.command(`GEADEV APPS MOVE ${id} ${volume}`, ['GEADEV:APPS MOVE OK', 'GEADEV:APPS MOVE ERR', 'GEADEV:APPS ERR'], 120000)
+    if (!frame.startsWith('GEADEV:APPS MOVE OK')) throw new CliError(frame.replace(/^GEADEV:APPS (MOVE )?ERR ?/, '') || frame)
+    return frame
+  },
+  async settings(d, verb, key, value) {
+    const upper = String(verb || 'KEYS').toUpperCase()
+    const line = ['GEADEV SETTINGS', upper, key, value].filter((part) => part !== undefined && part !== '').join(' ')
+    const frame = await d.command(line, [`GEADEV:SETTINGS ${upper} OK`, `GEADEV:SETTINGS ${upper} ERR`, 'GEADEV:SETTINGS ERR'], 15000)
+    if (!frame.includes(' OK')) throw new CliError(frame)
+    return frame
+  },
+  async appsUninstall(d, id) {
+    const frame = await d.command(`GEADEV APPS UNINSTALL ${id}`, ['GEADEV:APPS UNINSTALL OK', 'GEADEV:APPS UNINSTALL ERR', 'GEADEV:APPS ERR'], 30000)
+    if (!frame.startsWith('GEADEV:APPS UNINSTALL OK')) throw new CliError(frame.replace(/^GEADEV:APPS (UNINSTALL )?ERR ?/, '') || frame)
+    return frame
   },
 
   async ls(d, devicePath = '/sdcard') {
@@ -666,11 +723,12 @@ async function otaAttempt(d, data, crc, { timeoutMs, stderr }) {
   }
   const startedAt = Date.now()
   await sleep(300)
-  const burst = 2048
+  const burst = Number(process.env.GEA_OTA_BURST) || 2048
+  const gapMs = Number(process.env.GEA_OTA_GAP_MS) || 4
   for (let offset = 0; offset < size; offset += burst) {
     await d.writeRaw(data.subarray(offset, Math.min(offset + burst, size)))
-    await sleep(4)
-    if (((offset / burst) | 0) % 128 === 0) stderr(`  upload ${Math.floor((offset * 100) / size)}%`)
+    await sleep(gapMs)
+    if (((offset / burst) | 0) % Math.max(1, Math.round((128 * 2048) / burst)) === 0) stderr(`  upload ${Math.floor((offset * 100) / size)}%`)
   }
   const doneDeadline = Date.now() + timeoutMs
   while (true) {

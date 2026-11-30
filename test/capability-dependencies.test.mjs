@@ -30,3 +30,32 @@ test('dependency selection excludes unused SDKs without reading environment vari
   assert.deepEqual(selectDependencies(catalog, { camera: true }), { camera_sdk: { version: '1', require: 'public' } })
   assert.deepEqual(selectDependencies(catalog, { aec: true }), { esp_sr: { version: '2', require: 'public' } })
 })
+
+test('each build keeps its own managed components behind the project link', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, existsSync, readlinkSync, lstatSync, rmSync } = await import('node:fs')
+  const path = (await import('node:path')).default
+  const os = (await import('node:os')).default
+  const { bindManagedComponents } = await import('../src/esp32/dependencies.mjs')
+  const root = mkdtempSync(path.join(os.tmpdir(), 'gea-managed-'))
+  try {
+    const target = path.join(root, 'target')
+    const home = path.join(root, 'build-home')
+    const other = path.join(root, 'build-other')
+    // A shared folder from before: the first build adopts it.
+    mkdirSync(path.join(target, 'managed_components', 'espressif__mdns'), { recursive: true })
+    bindManagedComponents(target, home)
+    assert.ok(lstatSync(path.join(target, 'managed_components')).isSymbolicLink())
+    assert.ok(existsSync(path.join(home, 'managed_components', 'espressif__mdns')))
+    // Another build gets an empty folder of its own; what it prunes is its own.
+    bindManagedComponents(target, other)
+    assert.equal(path.resolve(readlinkSync(path.join(target, 'managed_components'))), path.resolve(other, 'managed_components'))
+    assert.equal(existsSync(path.join(target, 'managed_components', 'espressif__mdns')), false)
+    writeFileSync(path.join(other, 'managed_components', 'x'), '')
+    // Back to Home: its components are still there.
+    bindManagedComponents(target, home)
+    assert.ok(existsSync(path.join(target, 'managed_components', 'espressif__mdns')))
+    assert.ok(existsSync(path.join(other, 'managed_components', 'x')))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

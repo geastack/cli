@@ -295,18 +295,19 @@ export const knownBoards = Object.freeze([
   },
   {
     id: 'waveshare-p4-lcd-35',
-    label: 'Waveshare ESP32-P4 Touch LCD 3.5',
+    label: 'Waveshare ESP32-P4-WIFI6 Touch LCD 3.5',
     alias: 'waveshare-p4-3.5',
     target: 'esp32-p4-waveshare-touch-lcd-3.5',
     adapter: 'esp32-idf',
     mcu: 'ESP32-P4',
     capabilities: {
-      display: '3.5 inch RGB touch LCD',
-      touch: 'board integrated touch',
-      wireless: [],
-      storage: ['flash', 'PSRAM'],
-      audio: [],
-      gps: false
+      display: '3.5 inch 320 × 480 ST7796 SPI LCD',
+      touch: 'FT6336 capacitive touch',
+      wireless: ['WiFi 6 (ESP32-C6 over SDIO)'],
+      storage: ['16 MB flash', '32 MB PSRAM', 'microSD'],
+      audio: ['ES8311 speaker + microphone'],
+      gps: false,
+      sensors: ['AXP2101 power management + battery charger']
     }
   },
   {

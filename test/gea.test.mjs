@@ -745,17 +745,30 @@ test('build rejects invalid manifests, incompatible boards, and platform names',
     gea(['ota', '--board', 'amoled', '--transport', 'serial'], fixture),
     (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /transport/.test(error.message)
   )
-  // web, macos, ios and windows are driven by gea; the platforms whose build
-  // lives in their own target project still say so. (The web commands have
-  // their own tests in web-target.test.mjs.)
-  await assert.rejects(
-    gea(['build', '--target', 'android', '--dry-run'], fixture),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /android build is not driven by gea/.test(error.message)
-  )
   await assert.rejects(
     gea(['build', '--board', 'amoled', '--dry-run'], fixture, { env: { ...fixture.env, IDF_PATH: '', IDF_PYTHON_ENV_PATH: '', HOME: fixture.root } }),
     (error) => error instanceof CliError && error.exitCode === ExitCode.missingDependency && /ESP-IDF/.test(error.message)
   )
+})
+
+test('Android build and run select APK build and device modes', async (t) => {
+  const fixture = createFixture(t)
+  const app = path.join(fixture.root, 'apps/tablet')
+  const androidRoot = path.join(fixture.root, 'android')
+  const script = path.join(androidRoot, 'targets/android/build-android.sh')
+  fs.mkdirSync(app, { recursive: true })
+  fs.mkdirSync(path.dirname(script), { recursive: true })
+  fs.writeFileSync(script, '')
+  fs.writeFileSync(path.join(app, 'index.tsx'), '')
+  fs.writeFileSync(path.join(app, 'bridge.cpp'), '')
+  writeJson(path.join(app, 'package.json'), {
+    gea: { id: 'tablet', entry: 'index.tsx', targets: { android: { nativeSources: ['bridge.cpp'] } } }
+  })
+  const options = { cwd: app, env: { ...fixture.env, GEA_ANDROID_ROOT: androidRoot } }
+  const build = await gea(['build', '--target', 'android', '--dry-run'], fixture, options)
+  const run = await gea(['run', '--target', 'android', '--serial', 'tablet-serial', '--dry-run'], fixture, options)
+  assert.equal(build.out.trim(), formatCommand(['bash', script, 'tablet', 'build']))
+  assert.equal(run.out.trim(), formatCommand(['bash', script, 'tablet', 'device', '--serial', 'tablet-serial']))
 })
 
 test('doctor requires npm packages while platform tools are optional', async (t) => {

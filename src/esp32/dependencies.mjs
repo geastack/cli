@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 export function selectDependencies(catalog, capabilities) {
@@ -33,4 +33,38 @@ export function prepareCapabilityDependencies(targetDir, buildDir, capabilities)
     if (!existsSync(destination) || readFileSync(destination, 'utf8') !== contents) writeFileSync(destination, contents)
   }
   return directory
+}
+
+// The component manager installs into <project>/managed_components and deletes
+// every component there that the current solve does not use. Every build of a
+// board shares that project directory, but each app solves its own
+// capability-selected SDKs (gea-dependencies.json), so building one app deleted
+// the SDKs another app's build had fetched, and that build's next incremental
+// compile failed on missing sources (esp_websocket_client.h, esp_h264 ...).
+// Each build keeps its own managed components in its binary directory; the
+// project's managed_components is a link to the build being configured or
+// built. Callers hold the heavy-build lock, which serializes ESP32 builds.
+export function bindManagedComponents(targetDir, binaryDir) {
+  const link = path.join(targetDir, 'managed_components')
+  const own = path.join(binaryDir, 'managed_components')
+  let current = null
+  try {
+    current = lstatSync(link)
+  } catch {}
+  if (current?.isSymbolicLink()) {
+    if (path.resolve(targetDir, readlinkSync(link)) === path.resolve(own) && existsSync(own)) return own
+    unlinkSync(link)
+  } else if (current) {
+    // A shared directory from before this scheme: adopt it for this build,
+    // else drop it (the component manager downloads again from its cache).
+    if (!existsSync(own)) {
+      mkdirSync(binaryDir, { recursive: true })
+      renameSync(link, own)
+    } else {
+      rmSync(link, { recursive: true, force: true })
+    }
+  }
+  mkdirSync(own, { recursive: true })
+  symlinkSync(own, link, 'junction')
+  return own
 }
