@@ -25,6 +25,8 @@ import { success, warn } from '../report.mjs'
 const usbSerialJtagChips = new Set(['esp32s3', 'esp32c3', 'esp32c5', 'esp32c6', 'esp32c61', 'esp32h2', 'esp32p4'])
 
 function postFlashReset(idf, selection) {
+  // The S31 is reset by the S31_FLASH_AND_RESET wrapper instead.
+  if (esptoolChip(selection) === 'esp32s31') return 'no-reset'
   if (!usbSerialJtagChips.has(esptoolChip(selection))) return 'hard-reset'
   // Hyphenated: this branch only runs on esptool 5, where the underscore
   // spellings are deprecated.
@@ -37,6 +39,7 @@ export function flashOptions(env, { idf = null, selection = null, manualBoot = f
   return {
     before: manualBoot ? 'no-reset' : 'default-reset',
     after: noReset ? 'no-reset' : postFlashReset(idf, selection),
+    s31FullReset: !noReset && esptoolChip(selection) === 'esp32s31',
     baud: flashBaud,
     retrySeconds: Number(env.GEA_ESP32_FLASH_RETRY_SECONDS ?? 300),
     manualBootGraceSeconds: Number(env.GEA_ESP32_MANUAL_BOOT_GRACE_SECONDS ?? 4)
@@ -56,6 +59,45 @@ function writeFlashArgs(selection, options, pairs, buildDir = '') {
   return [...esptoolPrefix(selection, options), 'write-flash', '--flash-mode', flash.mode, '--flash-freq', flash.freq, '--flash-size', flash.size, ...pairs]
 }
 
+// esptool's ESP32-S31 reset (watchdog_reset, inherited from the C5) never
+// clears LP_SYSTEM_REG_FORCE_DOWNLOAD_BOOT, so after a flash the chip boots
+// straight back into the ROM downloader. This wrapper clears the flag and
+// fires the watchdog in the same esptool session: closing the port first is
+// itself a reset (the ROM's USB CDC turns the DTR drop into one), which would
+// happen before the flag is cleared.
+//
+// Even so, a Mosaico V1.2 does not come back on USB after a ROM download
+// session until the POWER button turns it off and on again -- Espressif hit
+// the same with their BSP's auto-download and disabled it (esp-brookesia,
+// ESP-Mosaico V1.2 notes). Normal installs go through the running app (GEADEV
+// OTA); this path is for first flash and recovery, and ends with that ask.
+const S31_FLASH_AND_RESET = `
+import os, sys, time
+import esptool
+from esptool.cmds import detect_chip
+port, before, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
+esp = detect_chip(port, 115200, before)
+esptool.main(argv, esp=esp)
+LP_SYS_CTRL = 0x20700008       # LP_SYSTEM_REG_SYS_CTRL_REG
+FORCE_DOWNLOAD_BOOT = 1 << 2
+LP_WDT = 0x20801000            # DR_REG_LP_WDT_BASE
+esp.write_reg(LP_SYS_CTRL, 0, FORCE_DOWNLOAD_BOOT)
+esp.write_reg(LP_WDT + 0x18, 0x50D83AA1)                           # unlock
+esp.write_reg(LP_WDT + 0x4, 2000)                                  # stage 0 timeout
+esp.write_reg(LP_WDT + 0x0, (1 << 31) | (4 << 28) | (1 << 8) | 2)  # enable, stage 0 = RTC_WDT_STG_SEL_RESET_RTC
+esp.write_reg(LP_WDT + 0x18, 0)                                    # lock
+print("Hard resetting with a watchdog...", flush=True)
+time.sleep(0.5)
+os._exit(0)  # never close the port: the DTR drop would reset the chip first
+`
+
+const S31_POWER_CYCLE = 'Press POWER twice (off, then on) to start the app: an ESP32-S31 board does not come back on USB from the ROM downloader without a power cycle.'
+
+function esptoolInvocation(idf, options, flashPort, args) {
+  if (!options.s31FullReset) return esptoolCommand(idf, ['-p', flashPort, ...args])
+  return { command: idf.python, args: ['-c', S31_FLASH_AND_RESET, flashPort, options.before, ...args] }
+}
+
 export async function runEsptoolOverUsb({ idf, selection, options, args, port = '', env, dryRun = false, verbose = false, logDir = os.tmpdir(), stdout = console.log, stderr = console.error }) {
   const startedAt = Date.now()
   let attempt = 1
@@ -70,7 +112,7 @@ export async function runEsptoolOverUsb({ idf, selection, options, args, port = 
     }
     const flashPort = dryRun
       ? port || `<usb serial ${selection.usbSerial}>`
-      : await waitForSerialPort({ port, serial: selection.usbSerial, timeoutSeconds: remaining, label: 'ESP32 USB flash port', log: stderr, env })
+      : await waitForSerialPort({ port, serial: selection.usbSerials?.length > 1 ? selection.usbSerials : selection.usbSerial, timeoutSeconds: remaining, label: 'ESP32 USB flash port', log: stderr, env })
     if (options.before === 'no-reset') {
       stdout('Manual boot mode: hold BOOT/IO0, reset or power-cycle the board, then keep BOOT held until esptool connects.')
       stdout('Manual boot mode: esptool will not toggle reset before connecting.')
@@ -79,7 +121,7 @@ export async function runEsptoolOverUsb({ idf, selection, options, args, port = 
         await new Promise((resolve) => setTimeout(resolve, options.manualBootGraceSeconds * 1000))
       }
     }
-    const { command, args: fullArgs } = esptoolCommand(idf, ['-p', flashPort, ...args])
+    const { command, args: fullArgs } = esptoolInvocation(idf, options, flashPort, args)
     // Retries append to one log; the summary reads the last attempt only.
     const logFile = path.join(logDir, 'gea-flash.log')
     const attemptLogOffset = attempt > 1 && existsSync(logFile) ? statSync(logFile).size : 0
@@ -103,6 +145,7 @@ export async function runEsptoolOverUsb({ idf, selection, options, args, port = 
     status = step.status
     if (status === 0) {
       if (step.quiet) stdout(flashSummary(logFile))
+      if (options.s31FullReset) warn(stderr, S31_POWER_CYCLE)
       return 0
     }
     if (status === 130 || status === 143) throw new CliError('ERROR: USB flash interrupted.', ExitCode.deployFailed)
@@ -113,6 +156,7 @@ export async function runEsptoolOverUsb({ idf, selection, options, args, port = 
       // The spinner already said so; passthrough output showed esptool's error.
       if (!step.accepted) warn(stderr, `esptool exited ${status} after resetting the board; the flash itself completed.`)
       if (step.quiet) stdout(flashSummary(logFile))
+      if (options.s31FullReset) warn(stderr, S31_POWER_CYCLE)
       return 0
     }
     if (options.retrySeconds > 0 && (Date.now() - startedAt) / 1000 >= options.retrySeconds) {

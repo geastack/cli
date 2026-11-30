@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 import { ICON_SIZES } from './openai-icons.mjs'
 
@@ -63,8 +64,16 @@ export function resolveAppleIconSourcePath(repoRoot, app) {
     if (existsSync(resolved)) return resolved
   }
 
+  // A new app (the starters ship no icon) still builds: it gets the CLI's
+  // default icon until it adds icons/icon-source.png.
+  if (existsSync(DEFAULT_ICON_SOURCE)) {
+    console.warn(`${app.id} has no icon (${path.relative(repoRoot, sourcePath)}); using the default GeaStack icon`)
+    return DEFAULT_ICON_SOURCE
+  }
   throw new Error(`Missing Apple icon source for ${app.id}: expected ${sourcePath} or a declared package icon`)
 }
+
+export const DEFAULT_ICON_SOURCE = fileURLToPath(new URL('../../starters/icons/default-icon.png', import.meta.url))
 
 function resizePng(sourcePath, outputPath, pixels) {
   mkdirSync(path.dirname(outputPath), { recursive: true })

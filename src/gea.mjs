@@ -3,6 +3,7 @@ import { configCommand } from './commands/config.mjs'
 
 import { flag, option, parseArgs } from './args.mjs'
 import { runChips } from './chips.mjs'
+import { appCommand } from './commands/app.mjs'
 import { appsCommand, heapReportCommand, targetsCommand } from './commands/apps.mjs'
 import { boardsCommand } from './commands/boards.mjs'
 import { buildCommand, cleanCommand, devctlCommand, flashCommand, geaosDeviceCommand, logsCommand, monitorCommand, otaCommand, screenshotCommand } from './commands/board.mjs'
@@ -176,6 +177,14 @@ export async function runGea(argv, io = {}) {
     const { runPebble } = await import('./pebble/adapter.mjs')
     return runPebble({ app, env, dryRun: flag(parsed, 'dry-run'), stdout, phone: option(parsed, 'phone', ''), run: command === 'run' })
   }
+  if ((command === 'build' || command === 'run') && target === 'android') {
+    const app = parsed.options.app || rest[0] ? findAppById(ctx, String(parsed.options.app || rest[0])) : findCurrentApp(cwd)
+    if (!app?.targets?.android) {
+      fail(app ? `'${app.id}' does not declare gea.targets.android.` : 'No app selected. Pass --app <id> or run inside a Gea app folder.', ExitCode.usage)
+    }
+    const { runAndroid } = await import('./android/adapter.mjs')
+    return runAndroid({ app, env, dryRun: flag(parsed, 'dry-run'), stdout, serial: option(parsed, 'serial', ''), run: command === 'run' })
+  }
   // DOM is the default web development and emulator runtime. The embedded
   // framebuffer simulator remains available through simulate --renderer wasm.
   if ((command === 'dev' || command === 'build') && (target === 'web' || (!target && command === 'dev'))) {
@@ -250,6 +259,8 @@ export async function runGea(argv, io = {}) {
       return otaCommand(ctx, parsed, rest, options)
     case 'devctl':
       return devctlCommand(ctx, parsed, rest, options)
+    case 'app':
+      return appCommand(ctx, parsed, rest, options)
     case 'apps':
       return appsCommand(ctx, parsed, rest, options)
     case 'boards':
@@ -313,6 +324,7 @@ ${heading('Native desktop, mobile and watch apps (scripts ship in @geastack/appl
   gea build --target tvos [app] [--mode simulator|device]  build the tvOS .app
   gea run --target tvos [app] [--mode simulator|device]    install and launch on Apple TV or its simulator
   gea run --target ios [app] [--mode simulator|device]     build, then install and launch on a simulator or iPhone
+  gea build|run --target android [app] [--serial <adb-serial>]  build a native APK, or install and launch it
   gea build|run --target windows [app]           build (and launch) the Windows executable
   gea build --target pebble [app]                build a Pebble Time 2 app (.pbw); needs the Pebble SDK
   gea run --target pebble [app] [--phone <ip>]   build, then install on the emery emulator or a watch via its phone
@@ -336,6 +348,7 @@ ${heading('Device access:')}
   gea monitor --board <alias>                    raw USB serial monitor  [--timestamps] [--log-file f]
   gea screenshot [file.png] --board <alias>      grab the screen  [--transport auto|usb|wifi]
   gea devctl <verb> ... --board <alias>          GEADEV device control (gea devctl help)
+  gea app build|install|list|remove --board <alias>  installable apps on a GeaOS Home (gea app help)
 
 ${heading('Catalogs:')}
   gea apps list|inspect|pack|index|launcher|icons|icon-sheet|apple-icons

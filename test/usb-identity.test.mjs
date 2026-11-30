@@ -34,6 +34,13 @@ test('macOS selects the exact serial even when port numbers share location digit
   assert.equal(resolveUsbSerialPort({ serial: kitt }, { platform: 'darwin', ioreg }), '/dev/cu.usbmodem21301')
 })
 
+test('a board with two USB ports resolves through whichever serial is attached', () => {
+  // The chip's own USB-JTAG (its MAC) is unplugged; only the UART bridge is.
+  const ioreg = registry([{ serial: '5AE6036666', port: '/dev/cu.wchusbserial5AE60366661' }])
+  assert.equal(resolveUsbSerialPort({ serial: ['80:F1:B2:D0:6C:BF', '5AE6036666'] }, { platform: 'darwin', ioreg }), '/dev/cu.wchusbserial5AE60366661')
+  assert.throws(() => resolveUsbSerialPort({ serial: ['80:F1:B2:D0:6C:BF', amoled18] }, { platform: 'darwin', ioreg }), /Could not map USB serial/)
+})
+
 test('a disconnected registered board never resolves to the remaining board', () => {
   const ioreg = registry([{ serial: kitt, port: '/dev/cu.usbmodem21301' }])
   assert.throws(() => resolveUsbSerialPort({ serial: amoled18 }, { platform: 'darwin', ioreg }), /Could not map USB serial/)

@@ -9,6 +9,7 @@ import { chooseTransport, openDevice, saveScreenshot } from '../device/device.mj
 import { geadev } from '../device/serial.mjs'
 import { ExitCode, fail } from '../errors.mjs'
 import { buildEsp32Firmware, buildImages, esp32BuildDir, fullCleanEsp32, requireEspIdf } from '../esp32/build.mjs'
+import { buildGeapp } from '../esp32/geapp.mjs'
 import { eraseSlot, flashFirmware, flashImageSet, flashMergedImage, flashOptions, postFlashRestartNote, restoreBootMetadata, stageImage, runEsptoolOverUsb } from '../esp32/flash.mjs'
 import { bleOta, otaEraseSlot, otaFlash, otaStage, waitForReboot } from '../esp32/ota.mjs'
 import { manifestRequestsBleOta } from '../esp32/capabilities.mjs'
@@ -128,6 +129,11 @@ export async function buildCommand(ctx, parsed, rest, options) {
     case 'xbox-uwp':
       return runXbox({ app, action: 'build', env, dryRun: base.dryRun, stdout: base.stdout })
     case 'esp32-idf': {
+      if (flag(parsed, 'geapp')) {
+        const sdkFile = option(parsed, 'sdk', '') ? path.resolve(ctx.cwd, String(option(parsed, 'sdk', ''))) : ''
+        await buildGeapp({ ctx, selection, app, env, homeId: option(parsed, 'home', 'home'), install: flag(parsed, 'install'), sdkFile, stdout: base.stdout, stderr: base.stderr })
+        return 0
+      }
       await buildEsp32Firmware({ ctx, selection, app, env, bleOta: bleOtaRequested(parsed, app, env), dryRun: base.dryRun, verbose: flag(parsed, 'verbose'), stdout: base.stdout, stderr: base.stderr, configureOnly: flag(parsed, 'configure-only'), output: option(parsed, 'output', '') })
       return 0
     }
@@ -288,7 +294,7 @@ async function usbAppUpdate({ selection, image, appLabel, env, stdout, stderr })
 async function usbAppAnswers({ selection, appLabel, env }) {
   let port = ''
   try {
-    port = resolveUsbSerialPort({ serial: selection.usbSerial }, { env })
+    port = resolveUsbSerialPort({ serial: selection.usbSerials?.length > 1 ? selection.usbSerials : selection.usbSerial }, { env })
   } catch {}
   if (port && serialPortPresent(port, env)) return { app: false, slot: '' }
   const deadline = Date.now() + 30000
@@ -484,16 +490,19 @@ export async function screenshotCommand(ctx, parsed, rest, options) {
 const devctlUsage = `gea devctl <verb> [args] [--board <alias>] [--transport auto|usb|wifi]
 
 Verbs (USB, GEADEV protocol):
-  ping | app | state | mem | summary | i2cscan | netdiag | taskstats | reboot
+  ping | app | state | mem | summary | flushstats | i2cscan | netdiag | taskstats | reboot
   node <class>            hit <x> <y>            tap <x> <y> [holdMs]
   drag <x1> <y1> <x2> <y2> [steps] [delayMs]      swipe <x> <y1> <y2>
-  back                    key <code>             notify <text>
+  back [delayMs]          key <code>             notify <text>
+  heaptrace start|stop    (firmware with CONFIG_HEAP_TRACING_STANDALONE)
   storage get <key> | storage set <key> <value>
   set-default <app-id>    set-time [epochSeconds]
   ls [path]               rm <path>
   push <local> <remote> [--base64]               pull <remote> <local>
   read-flash <offset> <size> <file>             ESP32 ROM/stub flash backup [--no-stub]
   playfile <path>         format <mount>  (erase + re-format a file volume, e.g. /nand)
+  apps [list|volumes|rescan|launch <id>|move <id> <volume>|released|error|install <staged>|uninstall <id>]  (the installed-app registry)
+  settings [keys|get <key>|set <key> <value>|del <key>]  (the device's saved settings)
 
 Display knobs (either transport; no value reports the current one):
   brightness [0-100]      hbm [on|off]           vsync [on|off]`
@@ -516,7 +525,7 @@ function usbAttached(selection) {
   if (selection.port) return true
   if (!selection.usbSerial) return false
   try {
-    return Boolean(resolveUsbSerialPort({ serial: selection.usbSerial }))
+    return Boolean(resolveUsbSerialPort({ serial: selection.usbSerials?.length > 1 ? selection.usbSerials : selection.usbSerial }))
   } catch {
     return false
   }
@@ -596,6 +605,7 @@ export async function devctlCommand(ctx, parsed, rest, options) {
       case 'state': print(await geadev.state(d)); break
       case 'mem': print(await geadev.mem(d)); break
       case 'summary': print(await geadev.summary(d)); break
+      case 'flushstats': print(await d.command('GEADEV FLUSHSTATS', ['GEADEV:FLUSHSTATS'])); break
       case 'i2cscan': print(await geadev.i2cScan(d)); break
       case 'netdiag':
       case 'taskstats': {
@@ -617,7 +627,12 @@ export async function devctlCommand(ctx, parsed, rest, options) {
       case 'tap': need(2); print(await geadev.tap(d, num(args[0], 'x'), num(args[1], 'y'), args[2] ? num(args[2], 'holdMs') : 80)); break
       case 'drag': need(4); print(await geadev.drag(d, num(args[0], 'x1'), num(args[1], 'y1'), num(args[2], 'x2'), num(args[3], 'y2'), args[4] ? num(args[4], 'steps') : 6, args[5] ? num(args[5], 'delayMs') : 24)); break
       case 'swipe': need(3); print(await geadev.swipe(d, num(args[0], 'x'), num(args[1], 'y1'), num(args[2], 'y2'))); break
-      case 'back': print(await geadev.back(d)); break
+      case 'back': print(await geadev.back(d, args[0] ? num(args[0], 'delayMs') : 0)); break
+      case 'heaptrace':
+        if (args[0] === 'start') print(await geadev.heapTraceStart(d))
+        else if (args[0] === 'stop') print(await geadev.heapTraceStop(d))
+        else fail('devctl heaptrace expects start|stop.', ExitCode.usage)
+        break
       case 'key': need(1); print(await geadev.key(d, args[0])); break
       case 'notify': need(1); print(await geadev.notify(d, args.join(' '))); break
       case 'storage':
@@ -628,6 +643,21 @@ export async function devctlCommand(ctx, parsed, rest, options) {
         break
       case 'set-default': need(1); print(await geadev.setDefault(d, args[0])); break
       case 'set-time': print(await geadev.setTime(d, args[0] ? num(args[0], 'epoch') : Math.floor(Date.now() / 1000))); break
+      case 'apps': {
+        const sub = args[0] || 'list'
+        if (sub === 'list') print(await geadev.appsList(d))
+        else if (sub === 'volumes') print((await geadev.appsVolumes(d)).map((v) => v.flashStatus !== undefined ? `flash partition: ${v.flashStatus}` : `${v.id} ${v.root}${v.install ? ' (install target)' : ''}${v.removable ? ' removable' : ''}${v.readOnly ? ' read-only' : ''}`).join('\n'))
+        else if (sub === 'rescan') print(await geadev.appsRescan(d))
+        else if (sub === 'install') { if (!args[1]) fail('devctl apps install expects a staged path on the device.', ExitCode.usage); print(await geadev.appsInstall(d, args[1])) }
+        else if (sub === 'uninstall') { if (!args[1]) fail('devctl apps uninstall expects an app id.', ExitCode.usage); print(await geadev.appsUninstall(d, args[1])) }
+        else if (sub === 'released') print(await geadev.appsReleased(d))
+        else if (sub === 'error') print(await geadev.appsError(d))
+        else if (sub === 'move') { if (!args[2]) fail('devctl apps move expects an app id and a volume id.', ExitCode.usage); print(await geadev.appsMove(d, args[1], args[2])) }
+        else if (sub === 'launch') { if (!args[1]) fail('devctl apps launch expects an app id.', ExitCode.usage); print(await geadev.appsLaunch(d, args[1])) }
+        else fail('devctl apps expects list|volumes|rescan|launch <id>|move <id> <volume>|released|error|install <staged>|uninstall <id>.', ExitCode.usage)
+        break
+      }
+      case 'settings': print(await geadev.settings(d, args[0], args[1], args[2])); break
       case 'ls': print(await geadev.ls(d, args[0] || '/sdcard')); break
       case 'rm': need(1); print(await geadev.rm(d, args[0])); break
       case 'format': need(1); print(await geadev.format(d, args[0])); break

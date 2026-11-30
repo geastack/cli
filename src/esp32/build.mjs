@@ -12,8 +12,8 @@ import { CliError, ExitCode, fail } from '../errors.mjs'
 import { appCmakeMeta, appCmakeLdFragments, appTargetConfig, appTargetPaths } from '../manifest.mjs'
 import { quietSteps, runQuiet } from '../run.mjs'
 import { resolveAppCapabilities, withRendererFeatureDefines } from './capabilities.mjs'
-import { prepareCapabilityDependencies } from './dependencies.mjs'
-import { activateEspIdf, idfPyCommand } from './idf-env.mjs'
+import { bindManagedComponents, prepareCapabilityDependencies } from './dependencies.mjs'
+import { activateEspIdf, espIdfVersion, idfPyCommand } from './idf-env.mjs'
 import { espIdfVersionForTarget } from './idf-version.mjs'
 import { Sdkconfig, prepareBuildLocalSdkconfig } from './sdkconfig.mjs'
 import { writePartitionTable } from './partitions-from-manifest.mjs'
@@ -169,7 +169,7 @@ export function requireEspIdf(env, log, selection = null) {
 
 // The per-app sdkconfig policy: development logging, the board's stack
 // sizes, the S3 instruction cache and the BLE host exactly as the app needs.
-export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, bleOta, partitionCsv, boardConsole, boardPsram, boardRgbPanel, boardWireless = null, boardCamera = null }) {
+export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, bleOta, partitionCsv, boardConsole, boardPsram, boardRgbPanel, boardWireless = null, boardCamera = null, geappHost = false }) {
   const set = (key, value) => sdkconfig.set(key, value)
   const unset = (key) => sdkconfig.unset(key)
   // A board value the app's own defaults may replace. Every value this policy
@@ -192,6 +192,22 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
     // as an escape; a Windows path loses every separator on the way through.
     set('CONFIG_PARTITION_TABLE_CUSTOM_FILENAME', `"${cmakeValue(partitionCsv)}"`)
   }
+
+  // Home takes back every heap block a program leaves behind. It learns of a
+  // program's frees through the heap's free hook (esp_heap_trace_free_hook,
+  // geapp_loader.cpp); without CONFIG_HEAP_USE_HOOKS the loader compiles its
+  // block tracking out and every block a program leaks stays leaked.
+  if (geappHost) set('CONFIG_HEAP_USE_HOOKS', 'y')
+  // A program that never yields must be caught: Home names it after the reset
+  // ("stopped responding"). Without the panic the task watchdog only logs and
+  // the device stays hung (seen on the S3 AMOLED, whose defaults leave it off).
+  if (geappHost) set('CONFIG_ESP_TASK_WDT_PANIC', 'y')
+  // Apps are written to storage while device control reads the upload from
+  // the console. Where that storage is the boot flash (the P4 3.5's `apps`
+  // partition), every write disables the cache, and a UART ISR outside IRAM
+  // cannot run: the 128-byte FIFO overflows in ~1.4 ms at 921600 baud and the
+  // upload stalls short. In IRAM the ISR keeps draining into the driver's ring.
+  if (geappHost && boardConsole?.transport !== 'usb-serial-jtag') set('CONFIG_UART_ISR_IN_IRAM', 'y')
 
   // The console transport follows the board's wiring. A module reached over a
   // USB-UART bridge cannot use the base's native USB-Serial/JTAG console: the
@@ -499,9 +515,19 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
     set('CONFIG_COMPILER_OPTIMIZATION_ASSERTION_LEVEL', '2')
   }
 
-  for (const level of ['NONE', 'ERROR', 'WARN', 'DEBUG', 'VERBOSE']) unset(`CONFIG_BOOTLOADER_LOG_LEVEL_${level}`)
-  set('CONFIG_BOOTLOADER_LOG_LEVEL_INFO', 'y')
-  set('CONFIG_BOOTLOADER_LOG_LEVEL', '3')
+  // An app that picks its own bootloader log level keeps it: frame pointers
+  // (heap tracing callers on RISC-V) push an INFO bootloader past its 24 KB.
+  const bootloaderLevels = ['NONE', 'ERROR', 'WARN', 'INFO', 'DEBUG', 'VERBOSE']
+  const appBootloaderLevel = bootloaderLevels.find((level) => sdkconfig.appDefaultIsSet(`CONFIG_BOOTLOADER_LOG_LEVEL_${level}`))
+  if (appBootloaderLevel) {
+    for (const level of bootloaderLevels) if (level !== appBootloaderLevel) unset(`CONFIG_BOOTLOADER_LOG_LEVEL_${level}`)
+    set(`CONFIG_BOOTLOADER_LOG_LEVEL_${appBootloaderLevel}`, 'y')
+    set('CONFIG_BOOTLOADER_LOG_LEVEL', String(bootloaderLevels.indexOf(appBootloaderLevel)))
+  } else {
+    for (const level of ['NONE', 'ERROR', 'WARN', 'DEBUG', 'VERBOSE']) unset(`CONFIG_BOOTLOADER_LOG_LEVEL_${level}`)
+    set('CONFIG_BOOTLOADER_LOG_LEVEL_INFO', 'y')
+    set('CONFIG_BOOTLOADER_LOG_LEVEL', '3')
+  }
 
   if (!app) return sdkconfig
   if (capabilities.ble) {
@@ -548,6 +574,18 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   }
   const capabilities = app ? resolveAppCapabilities(ctx, app, { env }) : { network: false, ble: false, bleApi: false, audio: false, bindings: [], features: [] }
   if (bleOta) capabilities.ble = true
+  // Home (gea.targets.esp32.geapp.host) runs programs compiled apart from it,
+  // so no analysis of its own source can say which engine features they use:
+  // it keeps the engine's defaults (every feature), and the capabilities the
+  // manifest names for the programs it will host.
+  const geappHost = app ? appTargetConfig(app, 'esp32', selection.target)?.geapp?.host === true : false
+  if (geappHost) {
+    const host = appTargetConfig(app, 'esp32', selection.target).geapp
+    capabilities.features = []
+    if (host.audio) capabilities.audio = true
+    if (host.network) capabilities.network = true
+    if (host.ble) capabilities.ble = true
+  }
   // Console-created native nodes require the retained runtime even when the
   // app's original source could use the direct-canvas specialization.
   const buildCapabilities = env.GEA_NATIVE_DEBUGGER === '1' ? { ...capabilities, features: capabilities.features.filter(f => !f.startsWith('runtime-analysis-')) } : capabilities
@@ -594,6 +632,9 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
     capabilities.network = false
   }
   Object.assign(capabilities, resolvedBuild.capabilities)
+  // WebRTC components (gea-dependencies.json `when: ["rtc"]`) follow the same
+  // rule as the RTC host code below: an app seen constructing a peer connection.
+  capabilities.rtc = capabilities.network && capabilities.bindings.includes('rtc')
   const dependencyDirectory = prepareCapabilityDependencies(selection.targetDir, binaryDir, capabilities)
   const buildConfig = writeBuildConfig(binaryDir, resolvedBuild, { capabilityDependencyDirectory: dependencyDirectory })
   const idfArgs = [`-DIDF_TARGET=${idfTarget}`, `-DGEA_BUILD_CONFIG_FILE=${cmakeValue(buildConfig.cmake)}`, `-DGEA_BUILD_CONFIG_JSON=${cmakeValue(buildConfig.json)}`, `-DGEA_BUILD_CONFIG_HASH=${buildConfig.hash}`]
@@ -711,13 +752,38 @@ function preparePartitions(app, config, buildDir, targetId) {
     // need it, and those components require lwIP IPv6, which small boards
     // leave off. The framework component compiles the RTC host code out to
     // match, so there is nothing for an app to set.
-    const rtcUsed = capabilities.network && capabilities.bindings.includes('rtc')
+    const rtcUsed = capabilities.rtc && capabilities.network
     // Video reachability is not yet part of analysis. Keep H264 by default;
     // an app that only uses PCM/JPEG can explicitly exclude it.
     const h264Used = capabilities.network && !resolvedBuild.defines.includes('GEA_EMBEDDED_H264_UNUSED=1')
     const appDefines = [env.GEA_NATIVE_DEBUGGER === '1' && 'GEA_NATIVE_DEBUGGER=1', env.GEA_NATIVE_DEBUGGER === '1' && `GEA_NATIVE_DEBUGGER_FPS=${debugFps(env.GEA_DEBUGGER_FPS === '0' ? undefined : env.GEA_DEBUGGER_FPS)}`, withRendererFeatureDefines(resolvedBuild.defines.join(';'), env.GEA_NATIVE_DEBUGGER === '1' ? capabilities.features.filter(f => f === 'worker-realms') : capabilities.features, { devicePixelRatio: cssDpr ? Number(cssDpr) : undefined }), cssDpr && `GEA_EMBEDDED_CSS_LAYOUT_DEVICE_PIXEL_RATIO=${cssDpr}`]
       .filter(Boolean)
       .join(';')
+    let appDefinesWithHost = appDefines
+    const appLinkOptions = [...appEsp32Config.linkOptions]
+    if (geappHost) {
+      const keepLd = writeGeappKeepScript(app, appEsp32Config.geapp, binaryDir)
+      if (keepLd) appLinkOptions.push(keepLd)
+      // A program's allocation pools die with its image: chunks a pool keeps
+      // for reuse are never handed back, so every launch would strand them.
+      // Compact allocation returns each cell to the heap when it is freed.
+      // It is part of the ABI: Home and every program agree on it.
+      const hostDefines = [appDefines, 'GEA_RUNTIME_COMPACT_ALLOCATION'].filter(Boolean).join(';')
+      // The largest program Home loads (its image in PSRAM): enforced when a
+      // program is built, when it is installed, and when it is loaded. Not
+      // part of the ABI -- a new limit refuses programs, never breaks them.
+      const maxProgramBytes = geappMaxProgramBytes(appEsp32Config.geapp)
+      const abi = writeGeappSdk(ctx, binaryDir, { selection, app, defines: hostDefines, cssDpr, maxProgramBytes, idfPath: env.IDF_PATH })
+      // Roots of the developer program this Home trusts (base64 Ed25519 keys):
+      // apps signed by a developer they certified show as verified.
+      const trustRoots = (appEsp32Config.geapp?.trustRoots || []).map(String)
+      for (const root of trustRoots) if (!/^[A-Za-z0-9+/]{43}=$/.test(root)) fail(`gea.targets.esp32.geapp.trustRoots: ${root} is not a base64 Ed25519 public key.`, ExitCode.usage)
+      // Where Home fetches the developer program's revocation list (gea app revoke).
+      const revocationUrl = String(appEsp32Config.geapp?.revocationUrl || '')
+      if (revocationUrl && !/^https?:\/\/[^\s"\\;]+$/.test(revocationUrl)) fail(`gea.targets.esp32.geapp.revocationUrl: ${revocationUrl} is not an http(s) URL.`, ExitCode.usage)
+      appDefinesWithHost = [hostDefines, 'GEA_EMBEDDED_GEAPP_HOST=1', `GEA_GEAPP_ABI="${abi}"`, `GEA_GEAPP_MAX_PROGRAM_BYTES=${maxProgramBytes}`, trustRoots.length && `GEA_GEAPP_TRUST_ROOTS="${trustRoots.join(',')}"`, revocationUrl && `GEA_GEAPP_REVOCATION_URL="${revocationUrl}"`].filter(Boolean).join(';')
+      log(`Home: programs build against ABI ${abi}`)
+    }
     const esp32Config = appEsp32Config
     // Runs before the partition table is read and before configure, because it
     // is what produces the files embedFiles and a partition's data refer to.
@@ -726,7 +792,7 @@ function preparePartitions(app, config, buildDir, targetId) {
     appPartitionCsv = partitions.csv
     const partitionPayloads = partitions.payloads
     const appNative = {
-      GEA_EMBEDDED_APP_DEFINES: appDefines,
+      GEA_EMBEDDED_APP_DEFINES: appDefinesWithHost,
       GEA_EMBEDDED_APP_LDFRAGMENTS: appCmakeLdFragments(app),
       GEA_EMBEDDED_APP_COMPONENT_DIRS: [...appTargetPaths(app, 'esp32', 'componentDirs'), dependencyDirectory].filter(Boolean).join(';'),
       // Component names the app's own native sources include headers from or
@@ -734,7 +800,7 @@ function preparePartitions(app, config, buildDir, targetId) {
       // gea_framework component's REQUIRES, which is transitive, so the app's
       // sources in `main` see them without every board declaring them.
       GEA_EMBEDDED_APP_COMPONENT_REQUIRES: esp32Config.componentRequires.join(';'),
-      GEA_EMBEDDED_APP_LINK_OPTIONS: esp32Config.linkOptions.join(';'),
+      GEA_EMBEDDED_APP_LINK_OPTIONS: appLinkOptions.join(';'),
       // `symbol=file` pairs; CMake splits each on the first '='.
       GEA_EMBEDDED_APP_EMBED_FILES: Object.entries(esp32Config.embedFiles)
         .map(([symbol, file]) => `${symbol}=${path.join(app.root, file)}`)
@@ -778,12 +844,94 @@ function preparePartitions(app, config, buildDir, targetId) {
     boardPsram,
     boardRgbPanel,
     boardWireless,
-    boardCamera
+    boardCamera,
+    geappHost
   }).save()
 
   const defaultsArg = [defaultsFile, appSdkconfigFile].filter(Boolean).join(';')
   const sourceSet = app ? listAppSources(app.root) : []
   return { buildDir, binaryDir, sdkconfigFile, defaultsFile, appSdkconfigFile, defaultsArg, idfArgs, childEnv, capabilities, sourceSet, images: buildImages(buildDir) }
+}
+
+// gea.targets.esp32.geapp.keep: the symbols programs import from Home that
+// nothing in Home calls itself, one per line. An implicit linker script of
+// EXTERN() entries keeps them through --gc-sections; `gea build --geapp`
+// appends what a program needs and Home lacks.
+function writeGeappKeepScript(app, geapp, binaryDir) {
+  if (!geapp?.keep) return ''
+  const file = path.join(app.root, geapp.keep)
+  const symbols = existsSync(file)
+    ? readFileSync(file, 'utf8').split('\n').map((line) => line.trim()).filter((line) => line && !line.startsWith('#'))
+    : []
+  const script = path.join(binaryDir, 'geapp-keep.ld')
+  const body = symbols.length ? `EXTERN(\n${symbols.join('\n')}\n)\n` : '/* no program imports to keep */\n'
+  if (!existsSync(script) || readFileSync(script, 'utf8') !== body) writeFileSync(script, body)
+  return script
+}
+
+// Home's program ABI: what every program shares with Home beyond what its
+// package records. The package records the type layouts and the signatures of
+// the imports it was compiled against, and the device checks those against its
+// own firmware (targets/esp32/geapp/dwarf-abi.mjs). So a Home that adds
+// functions or types, or changes code, keeps running the programs built
+// against it. What the string still covers is everything those records cannot
+// see:
+//  - the board;
+//  - every define the native build is compiled with (some change behaviour
+//    without changing a layout, compact allocation among them);
+//  - the ESP-IDF release and its tool versions (tools.json pins the compiler);
+//  - the epoch (targets/esp32/geapp/abi-epoch.json), bumped by hand for a
+//    break no layout shows: a header's inline code or a constant changing
+//    meaning.
+// A program whose string differs refuses to install or load. geapp-sdk.json
+// records it, with the inputs a .geapp build needs to compile like Home did.
+export function geappAbi({ board, defines, idfPath, epochFile }) {
+  const idf = idfRelease(idfPath)
+  const epoch = JSON.parse(readFileSync(epochFile, 'utf8')).epoch
+  if (!Number.isInteger(epoch) || epoch < 1) throw new Error(`${epochFile}: "epoch" must be a whole number from 1`)
+  const sortedDefines = defines.split(';').filter(Boolean).sort()
+  return {
+    abi: createHash('sha256').update(JSON.stringify({ board, defines: sortedDefines, idf, epoch })).digest('hex').slice(0, 16),
+    defines: sortedDefines,
+    idf,
+    epoch
+  }
+}
+
+// The ESP-IDF release and a digest of the tool versions it pins
+// (tools/tools.json).
+function idfRelease(idfPath) {
+  if (!idfPath) return { version: 'unknown', tools: '' }
+  let tools = ''
+  try { tools = createHash('sha256').update(readFileSync(path.join(idfPath, 'tools', 'tools.json'))).digest('hex').slice(0, 16) } catch {}
+  return { version: espIdfVersion(idfPath)?.full || 'unknown', tools }
+}
+
+// gea.targets.esp32.geapp.maxProgramBytes in Home's package.json, else 4 MiB:
+// room for the largest demo program several times over, a quarter of the
+// smallest PSRAM a GeaOS board carries.
+export const DEFAULT_GEAPP_MAX_PROGRAM_BYTES = 4 * 1024 * 1024
+
+export function geappMaxProgramBytes(geapp) {
+  const value = geapp?.maxProgramBytes
+  if (value === undefined || value === null) return DEFAULT_GEAPP_MAX_PROGRAM_BYTES
+  if (!Number.isInteger(value) || value <= 0) throw new Error(`gea.targets.esp32.geapp.maxProgramBytes must be a positive whole number of bytes (got ${JSON.stringify(value)})`)
+  return value
+}
+
+function writeGeappSdk(ctx, binaryDir, { selection, app, defines, cssDpr, maxProgramBytes, idfPath }) {
+  const { abi, defines: sortedDefines, idf, epoch } = geappAbi({
+    board: selection.target,
+    defines,
+    idfPath,
+    epochFile: path.join(ctx.targetsRoot, 'targets', 'esp32', 'geapp', 'abi-epoch.json')
+  })
+  writeFileSync(path.join(binaryDir, 'geapp-sdk.json'), JSON.stringify({
+    abi, board: selection.target, idfTarget: selection.idfTarget, home: app.id, homeRoot: app.root,
+    keep: appTargetConfig(app, 'esp32', selection.target).geapp?.keep || '',
+    defines: sortedDefines, cssDevicePixelRatio: cssDpr || null, idf, epoch, maxProgramBytes
+  }, null, 2) + '\n')
+  return abi
 }
 
 // A path handed to CMake on its command line, or through the environment
@@ -927,6 +1075,7 @@ export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx
   const buildEnv = { ...prepared.childEnv }
   const release = acquireHeavyBuildLock({ ctx, env: buildEnv, label: app ? `${selection.target} app=${app.id}` : selection.target, stderr })
   try {
+    if (!dryRun) bindManagedComponents(selection.targetDir, prepared.binaryDir || prepared.buildDir)
     if (configureOnly) {
       detail(`Configuring target ${selection.idfTarget || 'esp32s3'}...`)
       await ensureConfigured({ idf, prepared, env: buildEnv, dryRun, verbose, stdout, stderr })

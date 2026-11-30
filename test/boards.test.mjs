@@ -580,3 +580,24 @@ test('custom QSPI startup preserves command bytes, empty payloads, delays and bo
   assert.doesNotMatch(renderTargetCmake(preset, '/build'), /GEA_CUSTOM_QSPI_PANEL_CONFIG/)
   assert.doesNotMatch(renderQspiPanelHeader(preset), /#define GEA_QSPI_PANEL/)
 })
+
+test('a board with two USB ports lists both serials; the attached one is used', () => {
+  const twoPorts = { boards: { p4: { target: 'esp32-p4-waveshare-touch-lcd-7', transports: { usbSerial: { serial: ['80:F1:B2:D0:6C:BF', '5AE6036666'] } } } } }
+  const build = resolveBoardSelection({ boardName: 'p4', targets, config: twoPorts, usbSerialResolver: neverTouchHardware })
+  assert.equal(build.usbSerial, '80:F1:B2:D0:6C:BF')
+  const asked = []
+  const flash = resolveBoardSelection({
+    boardName: 'p4',
+    targets,
+    config: twoPorts,
+    needs: { usbPort: true },
+    usbSerialResolver({ serial }) {
+      asked.push(serial)
+      if (serial === '5AE6036666') return '/dev/uart-bridge'
+      throw new Error('not attached')
+    }
+  })
+  assert.equal(flash.usbSerial, '5AE6036666')
+  assert.equal(flash.port, '/dev/uart-bridge')
+  assert.deepEqual(asked, ['80:F1:B2:D0:6C:BF', '5AE6036666', '5AE6036666'])
+})
