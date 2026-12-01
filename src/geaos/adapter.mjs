@@ -3,7 +3,7 @@ import { nativeScriptBuildEnv } from '../build-config.mjs'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 
-import { resolveUsbSerialPort } from '../boards/usb.mjs'
+import { resolveAttachedUsbSerial, selectionUsbSerial } from '../boards/usb.mjs'
 import { CliError, ExitCode, fail } from '../errors.mjs'
 import { formatCommand } from '../run.mjs'
 
@@ -30,7 +30,19 @@ function geaosEnv(ctx, selection, env) {
     out.GEA_BOARD_FASTBOOT_SERIAL = selection.fastbootSerial
     out.GEAOS_FASTBOOT_SERIAL = selection.fastbootSerial
   }
-  if (selection.usbSerial) out.GEA_BOARD_USB_SERIAL = selection.usbSerial
+  // A device listing several serials is addressed by the one attached.
+  let usbSerial = selection.usbSerial
+  let port = selection.port
+  if (!port && selection.usbSerial) {
+    try {
+      const attached = resolveAttachedUsbSerial({ serial: selectionUsbSerial(selection) })
+      usbSerial = attached.serial
+      port = attached.port
+    } catch {
+      port = ''
+    }
+  }
+  if (usbSerial) out.GEA_BOARD_USB_SERIAL = usbSerial
   for (const [key, value] of Object.entries({
     GEA_BOARD_MTK_WORKDIR: selection.mtkWorkdir,
     GEA_BOARD_MTK_BOOT_SLOT: selection.mtkBootSlot,
@@ -43,21 +55,13 @@ function geaosEnv(ctx, selection, env) {
   // detached watch must still build, so an unresolved port stays empty and
   // the flasher falls through to its own (BROM) path -- pinned to a glob only
   // this serial can match, so another attached geaos device is never grabbed.
-  let port = selection.port
-  if (!port && selection.usbSerial) {
-    try {
-      port = resolveUsbSerialPort({ serial: selection.usbSerial })
-    } catch {
-      port = ''
-    }
-  }
   if (port) {
     out.GEAOS_SERIAL_PORT = port
     out.GEAOS_MTK_GADGET_GLOB = port
     out.GEA_BOARD_MTK_MONITOR_GLOB = port
-  } else if (selection.usbSerial) {
-    out.GEAOS_MTK_GADGET_GLOB = `/dev/cu.usbmodem*${selection.usbSerial}*`
-    out.GEA_BOARD_MTK_MONITOR_GLOB = `/dev/cu.usbmodem*${selection.usbSerial}*`
+  } else if (usbSerial) {
+    out.GEAOS_MTK_GADGET_GLOB = `/dev/cu.usbmodem*${usbSerial}*`
+    out.GEA_BOARD_MTK_MONITOR_GLOB = `/dev/cu.usbmodem*${usbSerial}*`
   }
   return out
 }

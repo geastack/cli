@@ -4,7 +4,7 @@ import { existsSync, readdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { resolvePicotoolSelection } from '../boards/usb.mjs'
+import { attachedSelectionSerial, resolvePicotoolSelection } from '../boards/usb.mjs'
 import { CliError, ExitCode, fail } from '../errors.mjs'
 import { appCmakeMeta } from '../manifest.mjs'
 import { formatCommand } from '../run.mjs'
@@ -156,7 +156,13 @@ export function flashRp2350({ selection, uf2, env, dryRun = false, stdout }) {
   }
   const picotool = spawnSync('picotool', ['version'], { env, stdio: 'ignore' })
   if (!picotool.error) {
-    const selectionArgs = selection.usbSerial ? resolvePicotoolSelection({ serial: selection.usbSerial }) : []
+    // A board listing several serials is selected by the one attached; when
+    // none resolves (BOOTSEL re-enumerates), picotool gets the first.
+    let serial = selection.usbSerial
+    try {
+      serial = attachedSelectionSerial(selection) || serial
+    } catch {}
+    const selectionArgs = serial ? resolvePicotoolSelection({ serial }) : []
     run('picotool', ['load', ...selectionArgs, '-f', '-x', uf2], { env, dryRun, stdout, failureCode: ExitCode.deployFailed })
     return
   }

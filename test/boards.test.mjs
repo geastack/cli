@@ -599,5 +599,17 @@ test('a board with two USB ports lists both serials; the attached one is used', 
   })
   assert.equal(flash.usbSerial, '5AE6036666')
   assert.equal(flash.port, '/dev/uart-bridge')
-  assert.deepEqual(asked, ['80:F1:B2:D0:6C:BF', '5AE6036666', '5AE6036666'])
+  assert.deepEqual(flash.usbSerials, ['80:F1:B2:D0:6C:BF', '5AE6036666'])
+  assert.deepEqual(asked, ['80:F1:B2:D0:6C:BF', '5AE6036666'], 'each serial is looked up once')
+  assert.throws(() => resolveBoardSelection({
+    boardName: 'p4',
+    targets,
+    config: twoPorts,
+    needs: { usbPort: true },
+    usbSerialResolver: ({ serial }) => `/dev/port-${serial}`
+  }), /Several of this board's USB serials are attached at once/)
+  // The CLI defers the lookup; the selection still carries every serial.
+  const deferred = resolveBoardSelection({ boardName: 'p4', targets, config: twoPorts, needs: { usbPort: true }, deferUsbPort: true, usbSerialResolver: neverTouchHardware })
+  assert.equal(deferred.port, '')
+  assert.deepEqual(deferred.usbSerials, ['80:F1:B2:D0:6C:BF', '5AE6036666'])
 })

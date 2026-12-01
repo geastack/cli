@@ -15,6 +15,7 @@ import { exists, readJson, writeJson } from './fs-utils.mjs'
 import { BACK, ask, canPrompt, choose, confirm, createPrompt, ui } from './prompts.mjs'
 import { runExternal, runQuiet } from './run.mjs'
 import { detectSerialDevices } from './serial-devices.mjs'
+import { usbSerialList } from './boards/usb.mjs'
 import { commandVersion } from './toolchain.mjs'
 
 const espIdfInstallTargets = 'esp32,esp32s3,esp32p4'
@@ -715,7 +716,8 @@ async function askPin(prompt, message) {
 // a serial that may not exist.
 function usbIdentityLabel(entry, fallback) {
   const usb = entry.transports?.usbSerial || {}
-  if (usb.serial) return `serial ${usb.serial}`
+  const serials = usbSerialList(usb.serial)
+  if (serials.length) return `serial ${serials.join(' or ')}`
   if (usb.port) return `port ${usb.port}`
   return fallback
 }

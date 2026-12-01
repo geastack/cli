@@ -4,7 +4,7 @@ import path from 'node:path'
 import { boardConfigOrigins, boardConfigPath, loadBoardConfig, normalizeBoardConfig } from './config.mjs'
 import { loadTargets } from './targets.mjs'
 import { mergeButtons, normalizeButtons } from './buttons.mjs'
-import { resolveUsbSerialPort } from './usb.mjs'
+import { resolveAttachedUsbSerial, resolveUsbSerialPort, usbSerialList } from './usb.mjs'
 
 export const usbSerialAdapters = new Set(['esp32-idf', 'rp2350-pico'])
 export const geaosAdapters = new Set(['geaos-linux', 'geaos-arm64'])
@@ -97,16 +97,25 @@ export function resolveBoardSelection({
   let host = ''
   // A board with two USB ports (its chip's own USB-JTAG and a UART bridge)
   // has two serials; `serial` may list both, and the one attached is used.
-  const usbSerials = (Array.isArray(usb.serial) ? usb.serial : [usb.serial]).filter(Boolean).map(String)
+  const usbSerials = usbSerialList(usb.serial)
   let usbSerial = usbSerials[0] || ''
-  if (usbSerials.length > 1 && needs.usbPort && !deferUsbPort) {
-    for (const candidate of usbSerials) {
-      try {
-        usbSerialResolver({ serial: candidate })
-        usbSerial = candidate
-        break
-      } catch {}
+  // The serial actually attached, and its port, once looked up -- so the port
+  // is resolved once, and `usbSerial` names the cable in use. Errors (several
+  // attached, none attached) are kept for the branch that needs the port.
+  let attached = null
+  let attachedError = null
+  if (usbSerials.length > 1 && needs.usbPort && !deferUsbPort && isAuto(requestedPort)) {
+    try {
+      attached = resolveAttachedUsbSerial({ serial: usbSerials }, { resolver: usbSerialResolver })
+      usbSerial = attached.serial
+    } catch (error) {
+      attachedError = error
     }
+  }
+  const resolveSerialPort = () => {
+    if (attached) return attached.port
+    if (attachedError) throw attachedError
+    return usbSerialResolver({ serial: usbSerial })
   }
   // A serial is still the identity of choice -- it survives replugging and
   // tells two identical boards apart. But some devices publish none at all:
@@ -120,7 +129,7 @@ export function resolveBoardSelection({
     if (!isAuto(requestedPort)) {
       port = requestedPort
     } else if (usbSerial) {
-      if (!deferUsbPort) port = usbSerialResolver({ serial: usbSerial })
+      if (!deferUsbPort) port = resolveSerialPort()
     } else if (usbPort) {
       port = usbPort
     } else if (boardName) {
@@ -142,7 +151,7 @@ export function resolveBoardSelection({
       port = requestedPort
     } else if (usbSerial && !deferUsbPort) {
       try {
-        port = usbSerialResolver({ serial: usbSerial })
+        port = resolveSerialPort()
       } catch {
         port = ''
       }

@@ -3,7 +3,7 @@ import path from 'node:path'
 import { flag, option, optionList } from '../args.mjs'
 import { loadBoardConfig, normalizeBoardConfig } from '../boards/config.mjs'
 import { resolveBoardSelection } from '../boards/resolve.mjs'
-import { resolveUsbSerialPort, serialPortPresent } from '../boards/usb.mjs'
+import { resolveUsbSerialPort, selectionUsbSerial, serialPortPresent, usbSerialList } from '../boards/usb.mjs'
 import { createChildEnv } from '../context.mjs'
 import { chooseTransport, openDevice, saveScreenshot } from '../device/device.mjs'
 import { geadev } from '../device/serial.mjs'
@@ -294,7 +294,7 @@ async function usbAppUpdate({ selection, image, appLabel, env, stdout, stderr })
 async function usbAppAnswers({ selection, appLabel, env }) {
   let port = ''
   try {
-    port = resolveUsbSerialPort({ serial: selection.usbSerials?.length > 1 ? selection.usbSerials : selection.usbSerial }, { env })
+    port = resolveUsbSerialPort({ serial: selectionUsbSerial(selection) }, { env })
   } catch {}
   if (port && serialPortPresent(port, env)) return { app: false, slot: '' }
   const deadline = Date.now() + 30000
@@ -420,7 +420,7 @@ function abortOnSigint() {
 async function withDevice(ctx, parsed, options, selection, transport, fn) {
   const base = io(parsed, options)
   if (base.dryRun) {
-    base.stdout(`[dry-run] ${transport} device: ${transport === 'wifi' ? option(parsed, 'host', '') || selection.otaHost : selection.port || `usb serial ${selection.usbSerial}`}`)
+    base.stdout(`[dry-run] ${transport} device: ${transport === 'wifi' ? option(parsed, 'host', '') || selection.otaHost : selection.port || `usb serial ${usbSerialList(selection.usbSerials).join(' or ') || selection.usbSerial}`}`)
     return 0
   }
   const device = await openDevice({
@@ -525,7 +525,7 @@ function usbAttached(selection) {
   if (selection.port) return true
   if (!selection.usbSerial) return false
   try {
-    return Boolean(resolveUsbSerialPort({ serial: selection.usbSerials?.length > 1 ? selection.usbSerials : selection.usbSerial }))
+    return Boolean(resolveUsbSerialPort({ serial: selectionUsbSerial(selection) }))
   } catch {
     return false
   }
