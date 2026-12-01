@@ -28,7 +28,7 @@ const base = {
 }
 writeJson(path.join(targetsRoot, 'build-config.json'), {
   platforms: {
-    esp32: { supported: ['ui.styleStorage', 'compiler.staticCssTapeMinChunk'], defaults: { ui: { styleStorage: 'inline' } } },
+    esp32: { supported: ['ui.styleStorage', 'ui.layoutCacheSlots', 'compiler.staticCssTapeMinChunk'], defaults: { ui: { styleStorage: 'inline' } } },
     macos: { supported: ['compiler.allowAny'], defaults: { compiler: { allowAny: true } } }
   },
   boards: {
@@ -77,6 +77,13 @@ test('invalid and unsupported choices cannot silently disappear', () => {
   assert.throws(() => validateBuildManifest({ targets: { esp32: { boards: { [board]: { buidl: {} } } } } }), /Unknown/)
   assert.throws(() => resolve({ build: { display: { framebufferStream: 'continuous' } } }, { board: 'esp32-s3-touch-amoled-2.41' }), /requires/)
   assert.throws(() => resolve({ build: { renderer: { fuseReplayFlush: true } } }, { board: 'esp32-s3-lilygo-t-display-s3-long' }), /requires/)
+})
+
+test('layout cache slots keep the engine default unless package.json sets them', () => {
+  assert.ok(!resolve({}).defines.some(d => d.startsWith('GEA_LAYOUT_MEMO_SLOTS=')))
+  const wider = resolve({ build: { ui: { layoutCacheSlots: 3 } } })
+  assert.ok(wider.defines.includes('GEA_LAYOUT_MEMO_SLOTS=3'))
+  assert.throws(() => resolve({ build: { ui: { layoutCacheSlots: 0 } } }), /must be/)
 })
 
 test('legacy define migration is explicit and duplicate authorities are errors', () => {

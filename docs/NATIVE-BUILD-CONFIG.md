@@ -118,6 +118,7 @@ effective build choices unchanged.
 | compiler.moduleGraph | auto, compile, only, disabled |
 | compiler.allowAny | boolean; default false |
 | ui.styleStorage | inline or shared; the existing default remains inline |
+| ui.layoutCacheSlots | positive integer; ESP32 and RP2350; the engine default is 1 there (4 on desktop); boxes the layout engine remembers per node within a pass (8 bytes of RAM per node each); more slots skip repeated subtree layout in deep flex trees |
 | renderer.bandedUi | boolean; default false; app opt-in for DMA band rendering on ESP32 and RP2350 |
 | renderer.fuseReplayFlush | boolean |
 | renderer.subtreeRevealChecks | boolean; keep true when content can move into view from outside a recorded clip |
