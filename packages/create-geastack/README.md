@@ -10,7 +10,7 @@ npx gea setup
 ```
 
 Run without options, it asks what you want to build: a blank application (for
-the web browser, an ESP32 or RP2350 board, GeaOS, macOS, iOS, tvOS, Android or
+the web browser, an ESP32 or RP2350 board, GeaOS, macOS, iOS, tvOS, watchOS, Android or
 Windows) or an application from the example gallery. The gallery lists the
 bundled Component Counter first, then the GitHub examples for web, ESP32,
 RP2350, GeaOS, iOS, macOS, Android and Windows. In an interactive terminal it
@@ -49,7 +49,7 @@ Automation options:
 --name <display-name>             display name
 --examples-repo <git-url-or-local-path>
 --examples-ref <git-ref>
---targets web,esp32,rp2350,geaos,macos,ios,tvos,android,windows
+--targets web,esp32,rp2350,geaos,macos,ios,tvos,watchos,android,windows
 --core-dependency <specifier>     version of @geastack/core to depend on
 --cli-dependency <specifier>      version of @geastack/cli to depend on
 --install                         run npm install even without a terminal

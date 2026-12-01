@@ -37,14 +37,14 @@ flowchart TD
   starter -->|"Blank application"| emptyTarget{"Where should this application run?"}
   emptyTarget -->|"Web browser"| emptyWeb["Generate browser entry, HTML, and Vite config"]
   emptyTarget -->|"ESP32 board"| emptyEsp["Generate native entry<br/>Ask whether to enable wireless firmware updates over Bluetooth"]
-  emptyTarget -->|"RP2350, GeaOS, macOS, iOS, tvOS, Android, or Windows"| emptyNative["Generate native entry for the selected platform"]
+  emptyTarget -->|"RP2350, GeaOS, macOS, iOS, tvOS, watchOS, Android, or Windows"| emptyNative["Generate native entry for the selected platform"]
 
   starter -->|"Example application"| pickExample["Pick from the example gallery<br/>bundled Component Counter first, then GitHub examples<br/>for web, ESP32, RP2350, GeaOS, iOS, macOS, Android, and Windows"]
   pickExample -->|"Component Counter"| counter["Copy the bundled touchscreen counter used in the embedded tutorial"]
   pickExample -->|"GitHub example"| fetchExample["Fetch selected app from GitHub"]
   fetchExample --> rewriteExample["Rewrite package name and gea manifest"]
 
-  counter --> projectWiring["Add @geastack/core, @geastack/cli, @geajs/core, TypeScript<br/>+ @geastack/targets for ESP32/RP2350, @geastack/apple for macOS/iOS/tvOS,<br/>@geastack/windows for Windows, Vite for web"]
+  counter --> projectWiring["Add @geastack/core, @geastack/cli, @geajs/core, TypeScript<br/>+ @geastack/targets for ESP32/RP2350, @geastack/apple for macOS/iOS/tvOS/watchOS,<br/>@geastack/windows for Windows, Vite for web"]
   rewriteExample --> projectWiring
   emptyWeb --> projectWiring
   emptyEsp --> projectWiring

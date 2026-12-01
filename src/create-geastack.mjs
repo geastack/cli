@@ -299,6 +299,11 @@ async function chooseBlankTarget(prompt, { back }) {
         description: 'A native tvOS application.'
       },
       {
+        value: 'watchos',
+        label: 'Apple Watch',
+        description: 'A watch-only watchOS application.'
+      },
+      {
         value: 'android',
         label: 'Android',
         description: 'A native Android application.'
@@ -331,6 +336,7 @@ function targetManifest(requestedTargets) {
     macos: enabled.has('macos'),
     ios: enabled.has('ios'),
     tvos: enabled.has('tvos'),
+    watchos: enabled.has('watchos'),
     android: enabled.has('android'),
     windows: enabled.has('windows')
   }
@@ -346,6 +352,7 @@ function targetManifestFromObject(targets = {}) {
     macos: targets.macos === true,
     ios: targets.ios === true,
     tvos: targets.tvos === true,
+    watchos: targets.watchos === true,
     android: targets.android === true,
     windows: targets.windows === true
   }
@@ -378,7 +385,7 @@ function packageJson({ appId, displayName, targets, entry, coreDependency, cliDe
       '@geastack/cli': cliDependency,
       ...(needsTargetsPackage(targets) ? { '@geastack/targets': sourcePackage.dependencies?.['@geastack/targets'] || targetsDependencyDefault } : {}),
       ...(targets.windows ? { '@geastack/windows': sourcePackage.dependencies?.['@geastack/windows'] || windowsDependencyDefault } : {}),
-      ...(targets.macos || targets.ios || targets.tvos ? { '@geastack/apple': sourcePackage.dependencies?.['@geastack/apple'] || appleDependencyDefault } : {})
+      ...(targets.macos || targets.ios || targets.tvos || targets.watchos ? { '@geastack/apple': sourcePackage.dependencies?.['@geastack/apple'] || appleDependencyDefault } : {})
     },
     devDependencies: {
       ...(sourcePackage.devDependencies || {}),
@@ -402,8 +409,8 @@ function needsTargetsPackage(targets) {
 // own dependencies by `gea build --target windows`.
 const windowsDependencyDefault = '^0.1.0'
 
-// The macOS, iOS and tvOS targets ship inside @geastack/apple, resolved the
-// same way by `gea build --target macos|ios|tvos`. An app that declares any of
+// The macOS, iOS, tvOS and watchOS targets ship inside @geastack/apple,
+// resolved the same way by `gea build --target macos|ios|tvos|watchos`. An app that declares any of
 // them without the package has nothing to build with.
 const appleDependencyDefault = starterDependencies['@geastack/apple'] || '^0.2.9'
 
@@ -553,7 +560,11 @@ npx gea run --target ios`
             ? `npx gea setup
 npx gea build --target tvos
 npx gea run --target tvos`
-            : `npx gea setup
+            : targets.watchos && !targets.macos
+              ? `npx gea setup
+npx gea build --target watchos
+npx gea run --target watchos`
+              : `npx gea setup
 npx gea build`
   return `# ${displayName}
 
@@ -642,7 +653,7 @@ Automation options:
   --name <display-name>
   --examples-repo <git-url-or-local-path>
   --examples-ref <git-ref>
-  --targets web,esp32,rp2350,geaos,macos,ios,tvos,android,windows
+  --targets web,esp32,rp2350,geaos,macos,ios,tvos,watchos,android,windows
   --core-dependency <specifier>
   --cli-dependency <specifier>
   --install

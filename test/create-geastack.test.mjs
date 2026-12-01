@@ -157,6 +157,17 @@ test('create-geastack gives a tvOS app the Apple package and the tvOS commands',
   assert.match(fs.readFileSync(path.join(tmp, 'README.md'), 'utf8'), /npx gea build --target tvos/)
 })
 
+test('create-geastack gives a watchOS app the Apple package and the watchOS commands', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gea-create-watchos-'))
+  await runCreateGeastack(['Wrist', '--dir', tmp, '--targets=watchos'], { cwd: tmp, stdout: () => {} })
+  const packageJson = JSON.parse(fs.readFileSync(path.join(tmp, 'package.json'), 'utf8'))
+  assert.equal(packageJson.gea.targets.watchos, true)
+  assert.equal(packageJson.dependencies['@geastack/apple'], cliPackage.starterDependencies['@geastack/apple'])
+  assert.equal('@geastack/targets' in packageJson.dependencies, false)
+  assert.match(fs.readFileSync(path.join(tmp, 'README.md'), 'utf8'), /npx gea build --target watchos/)
+  assert.match(fs.readFileSync(path.join(tmp, 'README.md'), 'utf8'), /npx gea run --target watchos/)
+})
+
 test('create-geastack always defaults to registry dependencies', async (t) => {
   const fixture = createFixture(t)
   const targetDir = path.join(fixture.root, 'generated-app')
