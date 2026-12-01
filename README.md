@@ -208,7 +208,7 @@ expose stable command contracts.
   toolchain setup, and dependency checks.
 - `gea dev`, `gea simulate`, `gea build --target web`: browser development,
   device-viewport emulation, and static web builds.
-- `gea build|run --target macos|ios|tvos|windows|raspberry-pi-os|pebble`:
+- `gea build|run --target macos|ios|tvos|watchos|windows|raspberry-pi-os|pebble`:
   native desktop, mobile, TV, and watch apps through `@geastack/apple`,
   `@geastack/windows`, `@geastack/linux`, and `@geastack/pebble`.
 - `gea build|flash|run|ota|clean --board <alias>`: ESP32 and RP2350 firmware

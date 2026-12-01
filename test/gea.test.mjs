@@ -389,6 +389,52 @@ test('`gea build --target ios` runs the iOS target script from @geastack/apple',
   )
 })
 
+test('`gea build --target watchos` runs the watchOS target script from @geastack/apple', async (t) => {
+  const fixture = createFixture(t)
+  const watchApp = path.join(fixture.root, 'apps/wrist')
+  fs.mkdirSync(watchApp, { recursive: true })
+  fs.writeFileSync(path.join(watchApp, 'index.tsx'), 'export const value = 1\n')
+  writeJson(path.join(watchApp, 'package.json'), {
+    name: '@fixture/wrist',
+    private: true,
+    gea: { id: 'wrist', name: 'Wrist', entry: 'index.tsx', runtime: 'gea', targets: { watchos: true } }
+  })
+
+  await assert.rejects(
+    gea(['build', '--target', 'watchos', '--dry-run'], fixture, { cwd: watchApp }),
+    (error) => error instanceof CliError && error.exitCode === ExitCode.missingDependency && /targets watchOS but @geastack\/apple is not installed/.test(error.message)
+  )
+  installFakeApple(watchApp)
+
+  // The simulator is the default destination; --mode picks the device build.
+  const watchScript = formatCommand([resolvedAppleScript(watchApp, 'watchos')])
+  const simulator = await gea(['build', '--target', 'watchos', '--dry-run'], fixture, { cwd: watchApp })
+  assert.equal(simulator.code, 0, simulator.err)
+  assert.match(simulator.out, new RegExp(`${escapeRegex(watchScript)} wrist simulator$`, 'm'))
+  const device = await gea(['build', '--target', 'watchos', '--mode', 'device', '--dry-run'], fixture, { cwd: watchApp })
+  assert.equal(device.code, 0, device.err)
+  assert.match(device.out, new RegExp(`${escapeRegex(watchScript)} wrist device$`, 'm'))
+  await assert.rejects(
+    gea(['build', '--target', 'watchos', '--mode', 'phone', '--dry-run'], fixture, { cwd: watchApp }),
+    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /--mode phone is not a valid destination for watchOS/.test(error.message)
+  )
+  const run = await gea(['run', '--target', 'watchos', '--dry-run'], fixture, { cwd: watchApp })
+  assert.equal(run.code, 0, run.err)
+  assert.match(run.out, new RegExp(`${escapeRegex(watchScript)} wrist simulator$`, 'm'))
+  const built = await gea(['build', '--target', 'watchos'], fixture, { cwd: watchApp })
+  assert.equal(built.code, 0, built.err)
+
+  // A watch-only app has no host default either.
+  await assert.rejects(
+    gea(['build', '--dry-run'], fixture, { cwd: watchApp }),
+    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /--target watchos/.test(error.message)
+  )
+  await assert.rejects(
+    gea(['build', '--target', 'watchos', '--dry-run'], fixture, { cwd: path.join(fixture.root, 'apps/web-only') }),
+    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /does not declare gea.targets.watchos/.test(error.message)
+  )
+})
+
 test('`gea build --target windows` runs the Windows target script from @geastack/windows', async (t) => {
   const fixture = createFixture(t)
   // `watch` declares windows alongside its boards; the explicit target is how
@@ -447,6 +493,7 @@ function installFakeApple(appDir) {
   writeJson(path.join(root, 'package.json'), { name: '@geastack/apple', version: '0.1.0' })
   writeExecutable(appleScript(appDir, 'macos'), '#!/usr/bin/env bash\nexit 0\n')
   writeExecutable(appleScript(appDir, 'ios'), '#!/usr/bin/env bash\nexit 0\n')
+  writeExecutable(appleScript(appDir, 'watchos'), '#!/usr/bin/env bash\nexit 0\n')
 }
 
 function appleScript(appDir, platform) {

@@ -72,7 +72,7 @@ export function appleChildEnv(app, env, require) {
 }
 
 function platformLabel(platform) {
-  return platform === 'ios' ? 'iOS' : 'macOS'
+  return { ios: 'iOS', tvos: 'tvOS', watchos: 'watchOS' }[platform] || 'macOS'
 }
 
 // Compiler plugins come from the packages the app depends on.

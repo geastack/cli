@@ -92,16 +92,16 @@ async function icons(ctx, parsed, args, options) {
   return 0
 }
 
-// The Apple build scripts call this per app: the iOS generator wants an
-// AppIcon.appiconset inside its asset catalog, the macOS bundle wants an
-// AppIcon.icns in Resources. --signature prints a digest of every input the
+// The Apple build scripts call this per app: the iOS and watchOS generators
+// want an AppIcon.appiconset inside their asset catalog, the macOS bundle wants
+// an AppIcon.icns in Resources. --signature prints a digest of every input the
 // icon depends on so the scripts can skip regeneration when nothing changed.
 async function appleIcons(ctx, parsed, args, options) {
-  const usage = 'gea apps apple-icons <app-id> --platform ios --assets-dir <dir> | --platform macos --build-dir <dir> --resources-dir <dir> [--signature]'
+  const usage = 'gea apps apple-icons <app-id> --platform ios|watchos --assets-dir <dir> | --platform macos --build-dir <dir> --resources-dir <dir> [--signature]'
   const app = resolveRequestedApp(ctx, parsed, args)
   assertValidApp(app)
   const platform = option(parsed, 'platform', '')
-  if (platform !== 'ios' && platform !== 'macos') fail(usage, ExitCode.usage)
+  if (!['ios', 'watchos', 'macos'].includes(platform)) fail(usage, ExitCode.usage)
   const icons = await import('../apps/apple-icons.mjs')
   const repoRoot = ctx.projectRoot
   if (flag(parsed, 'signature')) {
@@ -120,10 +120,11 @@ async function appleIcons(ctx, parsed, args, options) {
     options.stdout(hash.digest('hex'))
     return 0
   }
-  if (platform === 'ios') {
+  if (platform === 'ios' || platform === 'watchos') {
     const assetsDir = option(parsed, 'assets-dir', '')
     if (!assetsDir) fail(usage, ExitCode.usage)
-    options.stdout(icons.prepareIosAppIconAssets({ repoRoot, app, assetsDir: path.resolve(ctx.cwd, assetsDir) }))
+    const prepare = platform === 'ios' ? icons.prepareIosAppIconAssets : icons.prepareWatchosAppIconAssets
+    options.stdout(prepare({ repoRoot, app, assetsDir: path.resolve(ctx.cwd, assetsDir) }))
     return 0
   }
   const buildDir = option(parsed, 'build-dir', '')

@@ -7,10 +7,12 @@ import {
   IOS_APP_ICON_IMAGES,
   MACOS_ICNS_CHUNKS,
   MACOS_ICONSET_IMAGES,
+  WATCHOS_APP_ICON_IMAGES,
   appleIconConfig,
   resolveAppleIconSourcePath,
   writeIcnsFromIconset,
   writeIosAppIconContents,
+  writeWatchosAppIconContents,
 } from '../src/apps/apple-icons.mjs'
 
 // The example apps were renamed from `examples/<app>` to `examples/apps/<app>`
@@ -72,3 +74,13 @@ assert.equal(icns.readUInt32BE(4), icns.length)
 for (const chunk of MACOS_ICNS_CHUNKS) {
   assert.equal(icns.includes(Buffer.from(chunk.type, 'ascii')), true)
 }
+
+// watchOS takes the single-size catalog: one universal 1024px image for the
+// watchos platform, which Xcode scales to every watch.
+const watchIconSetDir = join(root, 'Watch.appiconset')
+mkdirSync(watchIconSetDir, { recursive: true })
+writeWatchosAppIconContents(watchIconSetDir)
+const watchContents = JSON.parse(readFileSync(join(watchIconSetDir, 'Contents.json'), 'utf8'))
+assert.deepEqual(watchContents.info, { author: 'xcode', version: 1 })
+assert.deepEqual(watchContents.images, [{ idiom: 'universal', platform: 'watchos', size: '1024x1024', filename: 'AppIcon-1024.png' }])
+assert.equal(WATCHOS_APP_ICON_IMAGES[0].pixels, 1024)
