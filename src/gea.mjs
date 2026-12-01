@@ -150,8 +150,8 @@ export async function runGea(argv, io = {}) {
     // this host is not (a Windows-only app on a Mac, a Mac-only app on Linux)
     // has nothing to select: falling into board selection would report a
     // missing --board for an app that declares no board at all.
-    if (command === 'build' && !target && app && !declaresBoardTarget(app) && (app.targets?.macos || app.targets?.windows || app.targets?.ios || app.targets?.tvos)) {
-      const desktop = ['macos', 'windows', 'ios', 'tvos'].filter((platform) => app.targets?.[platform])
+    if (command === 'build' && !target && app && !declaresBoardTarget(app) && (app.targets?.macos || app.targets?.windows || app.targets?.ios || app.targets?.tvos || app.targets?.watchos)) {
+      const desktop = ['macos', 'windows', 'ios', 'tvos', 'watchos'].filter((platform) => app.targets?.[platform])
       fail(`'${app.id}' declares no target that builds on this host by default. Pass --target ${desktop.join(' or --target ')}.`, ExitCode.usage)
     }
   }
@@ -164,6 +164,17 @@ export async function runGea(argv, io = {}) {
     }
     const { runIos } = await import('./ios/adapter.mjs')
     return runIos({ app, platform: target, env, dryRun: flag(parsed, 'dry-run'), stdout, mode: option(parsed, 'mode', ''), run: command === 'run' })
+  }
+  // watchOS has its own SwiftUI shell and script in @geastack/apple, and like
+  // iOS it is never a host default: the target is explicit and the simulator
+  // is the default destination.
+  if ((command === 'build' || command === 'run') && target === 'watchos') {
+    const app = parsed.options.app || rest[0] ? findAppById(ctx, String(parsed.options.app || rest[0])) : findCurrentApp(cwd)
+    if (!app?.targets?.watchos) {
+      fail(app ? `'${app.id}' does not declare gea.targets.watchos.` : 'No app selected. Pass --app <id> or run inside a Gea app folder.', ExitCode.usage)
+    }
+    const { runWatchos } = await import('./watchos/adapter.mjs')
+    return runWatchos({ app, env, dryRun: flag(parsed, 'dry-run'), stdout, mode: option(parsed, 'mode', ''), run: command === 'run' })
   }
   // Pebble is driven by one script inside @geastack/pebble, like iOS inside
   // @geastack/apple, and like iOS it is never a host default. `gea build
@@ -324,6 +335,8 @@ ${heading('Native desktop, mobile and watch apps (scripts ship in @geastack/appl
   gea build --target tvos [app] [--mode simulator|device]  build the tvOS .app
   gea run --target tvos [app] [--mode simulator|device]    install and launch on Apple TV or its simulator
   gea run --target ios [app] [--mode simulator|device]     build, then install and launch on a simulator or iPhone
+  gea build --target watchos [app] [--mode simulator|device]  build the watch-only Apple Watch .app
+  gea run --target watchos [app] [--mode simulator|device]    install and launch on an Apple Watch or its simulator
   gea build|run --target android [app] [--serial <adb-serial>]  build a native APK, or install and launch it
   gea build|run --target windows [app]           build (and launch) the Windows executable
   gea build --target pebble [app]                build a Pebble Time 2 app (.pbw); needs the Pebble SDK

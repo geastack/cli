@@ -26,6 +26,11 @@ export const IOS_APP_ICON_IMAGES = [
   { idiom: 'ios-marketing', size: '1024x1024', scale: '1x', pixels: 1024, filename: 'AppIcon-1024.png' },
 ]
 
+// watchOS takes one 1024x1024 image and Xcode derives every watch size from it.
+export const WATCHOS_APP_ICON_IMAGES = [
+  { idiom: 'universal', platform: 'watchos', size: '1024x1024', pixels: 1024, filename: 'AppIcon-1024.png' },
+]
+
 export const MACOS_ICONSET_IMAGES = [
   { filename: 'icon_16x16.png', pixels: 16 },
   { filename: 'icon_16x16@2x.png', pixels: 32 },
@@ -116,6 +121,34 @@ export function prepareIosAppIconAssets({ repoRoot, app, assetsDir }) {
     resizePng(sourcePath, path.join(appIconSetDir, image.filename), image.pixels)
   }
   writeIosAppIconContents(appIconSetDir)
+  return appIconSetDir
+}
+
+export function writeWatchosAppIconContents(appIconSetDir) {
+  const contents = {
+    images: WATCHOS_APP_ICON_IMAGES.map(({ idiom, platform, size, filename }) => ({ idiom, platform, size, filename })),
+    info: {
+      author: 'xcode',
+      version: 1,
+    },
+  }
+  writeFileSync(path.join(appIconSetDir, 'Contents.json'), `${JSON.stringify(contents, null, 2)}\n`)
+}
+
+export function prepareWatchosAppIconAssets({ repoRoot, app, assetsDir }) {
+  if (!repoRoot) throw new Error('prepareWatchosAppIconAssets requires repoRoot')
+  if (!app) throw new Error('prepareWatchosAppIconAssets requires app')
+  if (!assetsDir) throw new Error('prepareWatchosAppIconAssets requires assetsDir')
+
+  const sourcePath = resolveAppleIconSourcePath(repoRoot, app)
+  const appIconSetDir = path.join(assetsDir, 'AppIcon.appiconset')
+  rmSync(appIconSetDir, { recursive: true, force: true })
+  mkdirSync(appIconSetDir, { recursive: true })
+
+  for (const image of WATCHOS_APP_ICON_IMAGES) {
+    resizePng(sourcePath, path.join(appIconSetDir, image.filename), image.pixels)
+  }
+  writeWatchosAppIconContents(appIconSetDir)
   return appIconSetDir
 }
 
