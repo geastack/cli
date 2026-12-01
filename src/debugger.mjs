@@ -9,6 +9,17 @@ import { debugFps } from './debug-fps.mjs'
 import { runMacos } from './macos/adapter.mjs'
 import { resolveSimulatorDir } from './web/adapter.mjs'
 import { option } from './args.mjs'
+import { attachedSelectionSerial } from './boards/usb.mjs'
+
+// USB JTAG goes through the cable that is plugged in; a board listing two
+// serials (its USB-JTAG and a UART bridge) must have exactly one attached.
+function attachedDebugSerial(selection) {
+  try {
+    return attachedSelectionSerial(selection)
+  } catch (error) {
+    fail(error.message, ExitCode.usage)
+  }
+}
 
 export function debuggerEntry(env, module = 'launch.mjs', {
   hasFile = existsSync,
@@ -181,7 +192,7 @@ export async function runBoardDebug({ ctx, parsed, rest, options, app }) {
     if (builds.length) {
       const { activateEspIdf } = await import('./esp32/idf-env.mjs')
       const idf = activateEspIdf({env})
-      nativeDebug = {builds,serial:selection.usbSerial,env:idf.env,
+      nativeDebug = {builds,serial:attachedDebugSerial(selection),env:idf.env,
         gdbExecutable:env.GEA_GDB_BIN || 'xtensa-esp32s3-elf-gdb',openocdExecutable:env.GEA_OPENOCD_BIN || 'openocd'}
     } else fail('--debug-sources requires matching local ELF/source metadata. Rebuild without --attach to generate source debugging files.', ExitCode.missingDependency)
   } else {

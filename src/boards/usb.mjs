@@ -199,20 +199,61 @@ function resolveMacUsbSerialPort(serial, ioreg = runIoreg) {
   throw new Error(`Could not map USB serial ${serial} to a /dev/cu.* port. Check that the board is attached.`)
 }
 
-export function resolveUsbSerialPort({ serial }, { platform = process.platform, ioreg = runIoreg, env = process.env } = {}) {
-  // A board with two USB ports lists both serials: the first one attached wins.
-  if (Array.isArray(serial)) {
-    const serials = serial.filter(Boolean)
-    if (serials.length <= 1) return resolveUsbSerialPort({ serial: serials[0] || '' }, { platform, ioreg, env })
-    let lastError
-    for (const candidate of serials) {
-      try {
-        return resolveUsbSerialPort({ serial: candidate }, { platform, ioreg, env })
-      } catch (error) {
-        lastError = error
-      }
+// `transports.usbSerial.serial` is a string, or an array for a board with
+// two USB ports (its chip's own USB-JTAG and a UART bridge). Every consumer
+// normalizes through this.
+export function usbSerialList(value) {
+  return (Array.isArray(value) ? value : [value]).filter(Boolean).map(String)
+}
+
+// Which of a board's serials is attached right now. Exactly one must be: with
+// none the board is unplugged, and with several it is ambiguous which cable
+// to talk through (the two serials may even be two different boards that were
+// listed under one alias), so the caller is told to unplug one.
+export function resolveAttachedUsbSerial({ serial }, { resolver = resolveUsbSerialPort, ...options } = {}) {
+  const serials = usbSerialList(serial)
+  if (serials.length === 0) throw new Error('A USB serial number is required to locate the board; /dev paths are not accepted.')
+  if (serials.length === 1) return { serial: serials[0], port: resolver({ serial: serials[0] }, options) }
+  const attached = []
+  const errors = []
+  for (const candidate of serials) {
+    try {
+      attached.push({ serial: candidate, port: resolver({ serial: candidate }, options) })
+    } catch (error) {
+      errors.push(error)
     }
-    throw lastError
+  }
+  if (attached.length === 1) return attached[0]
+  if (attached.length > 1) {
+    throw new Error([
+      `Several of this board's USB serials are attached at once; unplug all but one cable:`,
+      ...attached.map((entry) => `  ${entry.serial} -> ${entry.port}`)
+    ].join('\n'))
+  }
+  const notAttached = errors.every((error) => /^Could not map USB serial/.test(error.message))
+  if (!notAttached) throw errors.find((error) => !/^Could not map USB serial/.test(error.message))
+  throw new Error(`Could not map USB serial ${serials.join(' or ')} to a port. Check that the board is attached.`)
+}
+
+// A board selection's serial(s), in the shape the resolvers take: the list
+// when the board has several USB ports, else the one serial.
+export function selectionUsbSerial(selection) {
+  const serials = usbSerialList(selection?.usbSerials?.length ? selection.usbSerials : selection?.usbSerial)
+  return serials.length > 1 ? serials : serials[0] || ''
+}
+
+// The one of a selection's serials that is attached now (see
+// resolveAttachedUsbSerial); throws when none or several are.
+export function attachedSelectionSerial(selection, options = {}) {
+  const serial = selectionUsbSerial(selection)
+  if (!Array.isArray(serial)) return serial
+  return resolveAttachedUsbSerial({ serial }, options).serial
+}
+
+export function resolveUsbSerialPort({ serial }, { platform = process.platform, ioreg = runIoreg, env = process.env } = {}) {
+  // A board with two USB ports lists both serials: the one attached is used.
+  if (Array.isArray(serial)) {
+    return resolveAttachedUsbSerial({ serial }, { platform, ioreg, env }).port
   }
   if (!serial) throw new Error('A USB serial number is required to locate the board; /dev paths are not accepted.')
   // GEA_SERIAL_DEVICES replaces OS enumeration everywhere (see detectSerialDevices);
@@ -286,8 +327,10 @@ export async function waitForSerialPort({
       try {
         const resolved = resolver({ serial }, { env })
         if (resolved && portPresent(resolved, env)) return resolved
-      } catch {
-        // not attached yet
+      } catch (error) {
+        // Not attached yet -- unless several of the board's serials are, which
+        // waiting will not resolve.
+        if (/^Several of this board's USB serials/.test(error.message)) throw error
       }
     } else {
       const candidate = serialPortCandidates(env)[0]
@@ -295,11 +338,11 @@ export async function waitForSerialPort({
     }
     const elapsed = (Date.now() - startedAt) / 1000
     if (timeoutSeconds > 0 && elapsed >= timeoutSeconds) {
-      const where = port ? ` at ${port}` : serial.length ? ` with USB serial ${[].concat(serial).join(' or ')}` : ''
+      const where = port ? ` at ${port}` : serial.length ? ` with USB serial ${usbSerialList(serial).join(' or ')}` : ''
       throw new Error(`Timed out waiting for ${label}${where}.`)
     }
     if (Date.now() >= nextLog) {
-      const where = port ? ` at ${port}` : serial.length ? ` with USB serial ${[].concat(serial).join(' or ')}` : ''
+      const where = port ? ` at ${port}` : serial.length ? ` with USB serial ${usbSerialList(serial).join(' or ')}` : ''
       log(`Waiting for ${label}${where}...`)
       nextLog = Date.now() + 5000
     }

@@ -4,7 +4,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { boardConfigTiers, boardConfigWritePath, loadBoardConfigWithOrigins } from '../src/boards/config.mjs'
-import { discoverBoards, parseFieldValue, parsePong, setFieldPath } from '../src/commands/boards.mjs'
+import { boardSummaryLine, discoverBoards, parseFieldValue, parsePong, setFieldPath } from '../src/commands/boards.mjs'
 import { createContext } from '../src/context.mjs'
 import { parseArgs } from '../src/args.mjs'
 import { runGea } from '../src/gea.mjs'
@@ -132,6 +132,17 @@ test('discover pairs USB devices with aliases by serial and reports what each an
   const saved = await gea(['boards', 'discover', '--save'], fixture, { env, probeSerialDevice })
   assert.equal(saved.code, 0, saved.err)
   assert.equal(readJson(homeFile(fixture)).amoled.transports.ota.host, '192.168.1.100')
+})
+
+test('discovery pairs either port of a board that lists two USB serials', async () => {
+  const boards = { p4: { target: 'esp32-p4', transports: { usbSerial: { serial: ['80:F1:B2:D0:6C:BF', '5AE6036666'] } } } }
+  const results = await discoverBoards({
+    devices: [{ path: '/dev/cu.wchusbserial5AE60366661', serial: '5AE6036666' }, { path: '/dev/cu.usbmodem1101', serial: '80F1B2D06CBF' }],
+    boards,
+    probe: async () => ({ ok: false, error: 'timed out' })
+  })
+  assert.deepEqual(results.map((result) => result.alias), ['p4', 'p4'])
+  assert.match(boardSummaryLine('p4', boards.p4), /usb 80:F1:B2:D0:6C:BF or 5AE6036666/)
 })
 
 test('discovery matches the PONG mac when the port enumerates without a serial, and the field helpers parse values', async () => {

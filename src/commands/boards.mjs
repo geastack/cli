@@ -10,7 +10,7 @@ import {
   readBoardConfigFile,
   writeBoardConfigFile
 } from '../boards/config.mjs'
-import { normalizedSerial } from '../boards/usb.mjs'
+import { normalizedSerial, usbSerialList } from '../boards/usb.mjs'
 import { SerialDevice, geadev } from '../device/serial.mjs'
 import { ExitCode, fail } from '../errors.mjs'
 import { exists } from '../fs-utils.mjs'
@@ -67,7 +67,8 @@ function requireAlias(boards, alias, verb) {
 
 export function boardSummaryLine(alias, board, scope = '') {
   const bits = [board.target || '(no target)']
-  if (board.transports?.usbSerial?.serial) bits.push(`usb ${board.transports.usbSerial.serial}`)
+  const usbSerials = usbSerialList(board.transports?.usbSerial?.serial)
+  if (usbSerials.length) bits.push(`usb ${usbSerials.join(' or ')}`)
   if (board.transports?.ota?.host) bits.push(`wifi ${board.transports.ota.host}`)
   if (board.transports?.telnet?.host) bits.push(`telnet ${board.transports.telnet.host}`)
   if (scope) bits.push(`[${scope}]`)
@@ -166,8 +167,9 @@ export async function discoverBoards({ devices, boards, probe }) {
     const probed = await probe(device)
     const serials = [device.serial, probed.mac].map(normalizedSerial).filter(Boolean)
     const alias = Object.keys(boards).find((name) => {
-      const configured = normalizedSerial(boards[name]?.transports?.usbSerial?.serial)
-      return configured && serials.includes(configured)
+      // A board with two USB ports lists both serials; either one pairs.
+      const configured = usbSerialList(boards[name]?.transports?.usbSerial?.serial).map(normalizedSerial).filter(Boolean)
+      return configured.some((serial) => serials.includes(serial))
     })
     results.push({
       path: device.path,

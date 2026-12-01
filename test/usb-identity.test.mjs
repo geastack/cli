@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { listMacUsbCalloutPorts, resolveUsbSerialPort, waitForSerialPort } from '../src/boards/usb.mjs'
+import { attachedSelectionSerial, listMacUsbCalloutPorts, resolveAttachedUsbSerial, resolveUsbSerialPort, selectionUsbSerial, waitForSerialPort } from '../src/boards/usb.mjs'
 import { serialFromLinuxById, windowsSerialPortDevice } from '../src/serial-devices.mjs'
 
 const amoled18 = '30:ED:A0:AC:90:DC'
@@ -38,7 +38,71 @@ test('a board with two USB ports resolves through whichever serial is attached',
   // The chip's own USB-JTAG (its MAC) is unplugged; only the UART bridge is.
   const ioreg = registry([{ serial: '5AE6036666', port: '/dev/cu.wchusbserial5AE60366661' }])
   assert.equal(resolveUsbSerialPort({ serial: ['80:F1:B2:D0:6C:BF', '5AE6036666'] }, { platform: 'darwin', ioreg }), '/dev/cu.wchusbserial5AE60366661')
-  assert.throws(() => resolveUsbSerialPort({ serial: ['80:F1:B2:D0:6C:BF', amoled18] }, { platform: 'darwin', ioreg }), /Could not map USB serial/)
+  assert.throws(() => resolveUsbSerialPort({ serial: ['80:F1:B2:D0:6C:BF', amoled18] }, { platform: 'darwin', ioreg }), /Could not map USB serial 80:F1:B2:D0:6C:BF or 30:ED:A0:AC:90:DC/)
+  assert.deepEqual(resolveAttachedUsbSerial({ serial: ['80:F1:B2:D0:6C:BF', '5AE6036666'] }, { platform: 'darwin', ioreg }), {
+    serial: '5AE6036666',
+    port: '/dev/cu.wchusbserial5AE60366661'
+  })
+  // The USB-JTAG cable alone resolves through the first serial just the same.
+  const jtag = registry([{ serial: '80:F1:B2:D0:6C:BF', port: '/dev/cu.usbmodem1101' }])
+  assert.equal(resolveUsbSerialPort({ serial: ['80:F1:B2:D0:6C:BF', '5AE6036666'] }, { platform: 'darwin', ioreg: jtag }), '/dev/cu.usbmodem1101')
+})
+
+test('a board with two USB ports refuses to guess when both cables are attached', () => {
+  const ioreg = registry([
+    { serial: '80:F1:B2:D0:6C:BF', port: '/dev/cu.usbmodem1101' },
+    { serial: '5AE6036666', port: '/dev/cu.wchusbserial5AE60366661' }
+  ])
+  assert.throws(
+    () => resolveUsbSerialPort({ serial: ['80:F1:B2:D0:6C:BF', '5AE6036666'] }, { platform: 'darwin', ioreg }),
+    (error) => /Several of this board's USB serials are attached at once/.test(error.message) &&
+      error.message.includes('80:F1:B2:D0:6C:BF -> /dev/cu.usbmodem1101') &&
+      error.message.includes('5AE6036666 -> /dev/cu.wchusbserial5AE60366661')
+  )
+})
+
+test('a selection hands resolvers its serial list, and the attached serial is picked from it', () => {
+  assert.equal(selectionUsbSerial({ usbSerial: 'A', usbSerials: ['A'] }), 'A')
+  assert.equal(selectionUsbSerial({ usbSerial: 'A' }), 'A')
+  assert.deepEqual(selectionUsbSerial({ usbSerial: 'A', usbSerials: ['A', 'B'] }), ['A', 'B'])
+  assert.equal(selectionUsbSerial({}), '')
+  const ioreg = registry([{ serial: '5AE6036666', port: '/dev/cu.wchusbserial5AE60366661' }])
+  const selection = { usbSerial: '80:F1:B2:D0:6C:BF', usbSerials: ['80:F1:B2:D0:6C:BF', '5AE6036666'] }
+  assert.equal(attachedSelectionSerial(selection, { platform: 'darwin', ioreg }), '5AE6036666')
+})
+
+test('waiting on a two-port board returns the attached port and fails fast when both are attached', async () => {
+  const serial = ['80:F1:B2:D0:6C:BF', '5AE6036666']
+  const one = registry([{ serial: '5AE6036666', port: '/dev/cu.wchusbserial5AE60366661' }])
+  const port = await waitForSerialPort({
+    serial,
+    timeoutSeconds: 1,
+    resolver: (query, options) => resolveUsbSerialPort(query, { ...options, platform: 'darwin', ioreg: one }),
+    portPresent: () => true,
+    log: () => {}
+  })
+  assert.equal(port, '/dev/cu.wchusbserial5AE60366661')
+  const both = registry([
+    { serial: '80:F1:B2:D0:6C:BF', port: '/dev/cu.usbmodem1101' },
+    { serial: '5AE6036666', port: '/dev/cu.wchusbserial5AE60366661' }
+  ])
+  const started = Date.now()
+  await assert.rejects(waitForSerialPort({
+    serial,
+    timeoutSeconds: 30,
+    resolver: (query, options) => resolveUsbSerialPort(query, { ...options, platform: 'darwin', ioreg: both }),
+    portPresent: () => true,
+    log: () => {}
+  }), /Several of this board's USB serials/)
+  assert.ok(Date.now() - started < 5000, 'an ambiguous board is reported at once, not after the timeout')
+  await assert.rejects(waitForSerialPort({
+    serial,
+    timeoutSeconds: 0.01,
+    pollSeconds: 0.01,
+    resolver: (query, options) => resolveUsbSerialPort(query, { ...options, platform: 'darwin', ioreg: registry([]) }),
+    portPresent: () => true,
+    log: () => {}
+  }), /Timed out waiting for USB serial port with USB serial 80:F1:B2:D0:6C:BF or 5AE6036666\./)
 })
 
 test('a disconnected registered board never resolves to the remaining board', () => {

@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { waitForSerialPort } from '../boards/usb.mjs'
+import { selectionUsbSerial, usbSerialList, waitForSerialPort } from '../boards/usb.mjs'
 import { CliError, ExitCode, fail } from '../errors.mjs'
 import { quietSteps, runStep } from '../run.mjs'
 import { esptoolCommand } from './idf-env.mjs'
@@ -111,8 +111,8 @@ export async function runEsptoolOverUsb({ idf, selection, options, args, port = 
       }
     }
     const flashPort = dryRun
-      ? port || `<usb serial ${selection.usbSerial}>`
-      : await waitForSerialPort({ port, serial: selection.usbSerials?.length > 1 ? selection.usbSerials : selection.usbSerial, timeoutSeconds: remaining, label: 'ESP32 USB flash port', log: stderr, env })
+      ? port || `<usb serial ${usbSerialList(selection.usbSerials).join(' or ') || selection.usbSerial}>`
+      : await waitForSerialPort({ port, serial: selectionUsbSerial(selection), timeoutSeconds: remaining, label: 'ESP32 USB flash port', log: stderr, env })
     if (options.before === 'no-reset') {
       stdout('Manual boot mode: hold BOOT/IO0, reset or power-cycle the board, then keep BOOT held until esptool connects.')
       stdout('Manual boot mode: esptool will not toggle reset before connecting.')
