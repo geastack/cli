@@ -669,7 +669,12 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
       catalog: loadChipCatalogFromDir(ctx.chipsPackageDir),
       appDefines: new Set((app?.defines || []).map((define) => define.split('=')[0]))
     })
-    idfArgs.push(`-DGEA_BOARD_DEFINITION=${cmakeValue(selection.targetDefinition)}`, `-DGEA_CUSTOM_TARGET_DIR=${cmakeValue(outDir)}`)
+    // The shared framework reads the cached board ID before the base project loads the custom target.
+    idfArgs.push(
+      `-DGEA_BOARD_DEFINITION=${cmakeValue(selection.targetDefinition)}`,
+      `-DGEA_CUSTOM_TARGET_DIR=${cmakeValue(outDir)}`,
+      `-DGEA_EMBEDDED_CPP_BOARD=${cmakeValue(selection.target)}`
+    )
     childEnv.GEA_BOARD_DEFINITION = selection.targetDefinition
     childEnv.GEA_CUSTOM_TARGET_DIR = outDir
     // IDF's requirement-extraction pass (cmake -P) runs before the -D cache
