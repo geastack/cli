@@ -32,12 +32,24 @@ export function discoverApps(ctx) {
   return apps.sort((a, b) => a.launcher.order - b.launcher.order || a.id.localeCompare(b.id))
 }
 
+// A folder under apps/ (or examples/) is either an app (its package.json has a
+// `gea` manifest) or a group of related apps: one product made of several apps
+// (a device app, its phone companion, a sender) lives in apps/<group>/<app>.
+// Groups are one level deep; anything below a group's apps is not scanned.
+function appManifestCandidates(container) {
+  return listDirectories(container).flatMap((dir) => {
+    const manifestPath = path.join(dir, 'package.json')
+    if (hasGeaManifest(manifestPath)) return [manifestPath]
+    return listDirectories(dir).map((child) => path.join(child, 'package.json'))
+  })
+}
+
 export function discoverAppsInRoot(root) {
   if (!isDirectory(root)) return []
   const candidates = [
     path.join(root, 'package.json'),
-    ...listDirectories(path.join(root, 'apps')).map((dir) => path.join(dir, 'package.json')),
-    ...listDirectories(path.join(root, 'examples')).map((dir) => path.join(dir, 'package.json'))
+    ...appManifestCandidates(path.join(root, 'apps')),
+    ...appManifestCandidates(path.join(root, 'examples'))
   ]
   return candidates.flatMap((manifestPath) => {
     if (!exists(manifestPath)) return []
