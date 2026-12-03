@@ -21,6 +21,18 @@ test('camera and AEC are inferred independently of ordinary audio playback', () 
   assert.ok(resolved.defines.includes('GEA_AUDIO_FULL_DUPLEX=1'))
 })
 
+test('microphone capture with echoCancellation: false does not turn on AEC', () => {
+  const app = { packageJson: {} }
+  const analyzer = features => capabilitiesFromAnalysis(app, { bindings: ['audio'], features: ['audio-capture', 'audio-playback', ...features] })
+  const spectrum = analyzer(['audio-capture-without-echo-cancellation'])
+  assert.equal(spectrum.aec, false)
+  const resolved = resolveBuildConfig({ app: { manifest: {} }, platform: 'esp32', capabilities: spectrum })
+  assert.ok(!resolved.defines.some(define => define.startsWith('GEA_AUDIO_ECHO_CANCELLATION=')))
+  // One request that keeps echo cancellation is enough to need it.
+  assert.equal(analyzer(['audio-capture-without-echo-cancellation', 'audio-capture-echo-cancellation']).aec, true)
+  assert.equal(analyzer(['audio-capture-echo-cancellation']).aec, true)
+})
+
 test('dependency selection excludes unused SDKs without reading environment variables', () => {
   const catalog = {
     camera_sdk: { when: ['camera'], dependency: { version: '1' } },
