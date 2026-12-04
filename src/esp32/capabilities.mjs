@@ -233,7 +233,11 @@ export function capabilitiesFromAnalysis(app, analysis) {
     bleApi: bindings.has('ble'),
     audio: bindings.has('audio'),
     camera: bindings.has('camera'),
-    aec: bindings.has('audio') && features.has('audio-capture') && features.has('audio-playback'),
+    // getUserMedia keeps echoCancellation on unless the app sets it false.
+    // The analyzer reports an opt-out only when every microphone request
+    // disables it; older analyzers never report one and keep the old rule.
+    aec: bindings.has('audio') && features.has('audio-capture') && features.has('audio-playback') &&
+      !(features.has('audio-capture-without-echo-cancellation') && !features.has('audio-capture-echo-cancellation')),
     bindings: [...bindings].sort(),
     features: [...features].sort()
   }
