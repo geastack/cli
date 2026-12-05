@@ -545,34 +545,24 @@ export const geadev = {
     return geadev.screenshotRle(d, rleTimeoutMs)
   },
 
-  // Streams a file onto the device's storage over USB. Throttled bursts keep
-  // the transfer under the device's continuous drain rate: its RX buffer is
-  // tiny and has no flow control, and per-chunk ACK round-trips stalled.
-  async pushFile(d, source, destination, { timeoutMs = 300000, base64 = false, stderr = () => {} } = {}) {
+  // Streams a file onto the device's storage over USB. The device's receive
+  // ring has no flow control and drops what arrives while it is full, so
+  // firmware that advertises a window in its READY acknowledges what it has
+  // taken and the host never gets further ahead of it than that window. Older
+  // firmware gets the throttled bursts alone. A transfer that fails on the wire
+  // is retried once after resyncing the console.
+  async pushFile(d, source, destination, { timeoutMs = 120000, base64 = false, stderr = () => {}, attempts = 2 } = {}) {
     const data = readFileSync(source)
     const crc = crc32(data)
-    const verb = base64 ? 'PUSH64' : 'PUSH'
-    await d.writeLine(`GEADEV ${verb} ${destination} ${data.length} ${crc}`)
-    await waitFor(d, `GEADEV:${verb} READY`, `GEADEV:${verb} ERR`, 15000, `${verb} READY`)
-    const startedAt = Date.now()
-    if (base64) {
-      const encoded = data.toString('base64')
-      for (let offset = 0; offset < encoded.length; offset += 512) {
-        await d.writeLine(encoded.slice(offset, offset + 512))
-        await new Promise((resolve) => setTimeout(resolve, 2))
-      }
-    } else {
-      await new Promise((resolve) => setTimeout(resolve, 300))
-      const burst = 2048
-      for (let offset = 0; offset < data.length; offset += burst) {
-        await d.writeRaw(data.subarray(offset, Math.min(offset + burst, data.length)))
-        await new Promise((resolve) => setTimeout(resolve, 4))
-        if (((offset / burst) | 0) % 256 === 0) stderr(`  push ${Math.floor((offset * 100) / data.length)}% (${offset}/${data.length})`)
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await pushAttempt(d, data, crc, destination, { timeoutMs, base64, stderr })
+      } catch (error) {
+        if (!error.transfer || attempt >= attempts) throw error
+        stderr(`  push attempt ${attempt} failed (${error.message}); resyncing the console and retrying`)
+        await resyncConsole(d, { stderr })
       }
     }
-    const line = await waitFor(d, `GEADEV:${verb} OK`, `GEADEV:${verb} ERR`, timeoutMs, `${verb} OK`)
-    const seconds = (Date.now() - startedAt) / 1000
-    return `${line}  (${data.length} bytes in ${seconds.toFixed(1)}s, ${Math.round(data.length / Math.max(seconds, 0.001) / 1024)} KiB/s)`
   },
 
   // Installs an app image through the running app (GEADEV OTA): it lands in
@@ -762,17 +752,47 @@ async function otaAttempt(d, data, crc, { timeoutMs, stderr }) {
   }
 }
 
-async function waitFor(d, okPrefix, errPrefix, timeoutMs, what) {
-  const deadline = Date.now() + timeoutMs
-  while (true) {
-    const remaining = deadline - Date.now()
-    if (remaining <= 0) throw new Error(`timed out waiting for ${what}`)
-    const line = await d.readLine(remaining)
-    if (line === null) throw new Error(`timed out waiting for ${what}`)
-    if (d.trace) d.stderr(line)
-    if (line.startsWith(errPrefix)) throw new Error(line)
-    if (line.startsWith(okPrefix)) return line
+// One PUSH/PUSH64 transfer. Errors the wire caused (a lost byte, a CRC
+// mismatch, a receiver that went quiet) carry `transfer` so pushFile retries.
+async function pushAttempt(d, data, crc, destination, { timeoutMs, base64, stderr }) {
+  const verb = base64 ? 'PUSH64' : 'PUSH'
+  const transferError = (message) => Object.assign(new Error(message), { transfer: true })
+  const isError = (frame) => frame.startsWith(`GEADEV:${verb} ERR`)
+  const failed = (frame) => (/ERR (transfer-failed|crc-mismatch)/.test(frame) ? transferError(frame) : new Error(frame))
+  await d.writeLine(`GEADEV ${verb} ${destination} ${data.length} ${crc}`)
+  const ready = await readFrame(d, 15000, (f) => f.startsWith(`GEADEV:${verb} READY`) || isError(f))
+  if (ready === null) throw transferError(`timed out waiting for ${verb} READY`)
+  if (isError(ready)) throw failed(ready)
+  const startedAt = Date.now()
+  if (base64) {
+    const encoded = data.toString('base64')
+    for (let offset = 0; offset < encoded.length; offset += 512) {
+      await d.writeLine(encoded.slice(offset, offset + 512))
+      await sleep(2)
+    }
+  } else {
+    const window = Number(parseKeyValues(ready).window) || 0
+    let acked = 0
+    await sleep(300)
+    const burst = 2048
+    for (let offset = 0; offset < data.length; offset += burst) {
+      const end = Math.min(offset + burst, data.length)
+      while (window > 0 && end - acked > window) {
+        const frame = await readFrame(d, 5000, (f) => f.startsWith(`GEADEV:${verb} ACK`) || isError(f))
+        if (frame === null) throw transferError(`the device stopped acknowledging at ${acked} of ${data.length} bytes`)
+        if (isError(frame)) throw failed(frame)
+        acked = Math.max(acked, Number(parseKeyValues(frame).got) || 0)
+      }
+      await d.writeRaw(data.subarray(offset, end))
+      if (window === 0) await sleep(4)
+      if (((offset / burst) | 0) % 256 === 0) stderr(`  push ${Math.floor((offset * 100) / data.length)}% (${offset}/${data.length})`)
+    }
   }
+  const done = await readFrame(d, timeoutMs, (f) => f.startsWith(`GEADEV:${verb} OK`) || isError(f))
+  if (done === null) throw transferError(`timed out waiting for ${verb} OK`)
+  if (isError(done)) throw failed(done)
+  const seconds = (Date.now() - startedAt) / 1000
+  return `${done}  (${data.length} bytes in ${seconds.toFixed(1)}s, ${Math.round(data.length / Math.max(seconds, 0.001) / 1024)} KiB/s)`
 }
 
 // Prints every serial line until interrupted. Nothing is written to the

@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { isSafeEntryName, manifestVersion, programEntryName, writeGeapp } from '../src/geapp-package.mjs'
 
 // The same package core's C++ writer must produce byte for byte
-// (core/packages/core/test/test_geaos_app_model.cpp, "golden package").
+// (@geastack/geaos test/test_geaos_app_model.cpp, "golden package").
 const GOLDEN =
   '474541504b471a0001000200200000003e00000099ebeade00000000000000000d006d616e69666573742e6a736f6e5e000000170000001' +
   '8f7d2d7150070726f6772616d2f65737033322d726973637633327500000007000000c50f58517b226964223a2264656d6f222c22616269223a2278227d7f454c46010203'

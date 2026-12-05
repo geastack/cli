@@ -29,9 +29,10 @@ export function createFixture(t, options = {}) {
   })
 
   const installed = (name) => path.join(root, 'node_modules', '@geastack', name)
-  for (const name of ['chips', 'compiler', 'elements', 'engine', 'geaos', 'host', 'geatsc-plugin-gea', 'core', 'targets']) {
+  for (const name of ['chips', 'compiler', 'elements', 'engine', 'host', 'geatsc-plugin-gea', 'core', 'targets']) {
     writeJson(path.join(installed(name), 'package.json'), { name: `@geastack/${name}`, version: '0.1.0' })
   }
+  writeJson(path.join(root, 'node_modules', '@example', 'device-targets', 'package.json'), { name: '@example/device-targets', version: '0.1.0' })
   writeJson(path.join(installed('chips'), 'catalog.json'), chipCatalog())
   fs.writeFileSync(path.join(installed('core'), 'gea_app_entry.cpp'), '// fixture\n')
   writeExecutable(path.join(installed('compiler'), 'dist', 'cli.js'), [
@@ -105,7 +106,7 @@ export function createFixture(t, options = {}) {
     // a path relative to it, so nothing depends on how npm lays the two out.
     geaos: {
       adapter: 'geaos-linux',
-      package: '@geastack/geaos',
+      package: '@example/device-targets',
       targetPath: 'targets/geaos',
       appPlatform: 'geaos'
     }

@@ -95,8 +95,8 @@ test('targets.json entries resolve to installed target project directories', (t)
   assert.equal(targets['esp32-s3-touch-amoled-2.06'].adapter, 'esp32-idf')
   // Resolved through the package it names, not through a path that walks out
   // of @geastack/targets and hopes for a neighbour.
-  assert.equal(targets.geaos.package, '@geastack/geaos')
-  assert.equal(targets.geaos.targetDir, path.join(fixture.installed('geaos'), 'targets/geaos'))
+  assert.equal(targets.geaos.package, '@example/device-targets')
+  assert.equal(targets.geaos.targetDir, path.join(fixture.root, 'node_modules', '@example', 'device-targets', 'targets/geaos'))
 })
 
 test('manifest discovery finds root workspace apps in deterministic order', (t) => {

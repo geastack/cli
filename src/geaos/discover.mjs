@@ -1,5 +1,5 @@
 // Finds GeaOS Homes on the local network: a one-shot mDNS query for
-// _geaos._tcp.local (what targets/esp32/geapp/geapp_http.cpp advertises).
+// _geaos._tcp.local (what @geastack/geaos hosts/esp32/geapp_http.cpp advertises).
 // Each answer gives a host name, an address, the port and TXT board/target/abi.
 import dgram from 'node:dgram'
 

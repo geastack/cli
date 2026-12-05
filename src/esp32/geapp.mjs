@@ -20,6 +20,8 @@ import { pathToFileURL } from 'node:url'
 import { cliBin } from '../context.mjs'
 import { CliError, ExitCode, fail } from '../errors.mjs'
 import { programEntryName, manifestVersion, readGeapp, writeGeapp } from '../geapp-package.mjs'
+import { signGeapp } from '../geapp-sign.mjs'
+import { defaultSigning, readIdentity, readJsonFile } from '../signing-identity.mjs'
 import { appSummary, appTargetConfig } from '../manifest.mjs'
 import { esp32BinaryDir, esp32BuildDir } from './build.mjs'
 import { loadSdk, writeSdk } from './geapp-sdk.mjs'
@@ -142,7 +144,7 @@ function programFlags(home, { homeId, homeRoot, generatedDir, includeDirs }) {
       const dir = flag.replace(/^-I|^-iquote/, '')
       if (dir === home.homeGenerated || (homeNative && dir.startsWith(homeNative)) || (homeRoot && dir.startsWith(homeRoot + path.sep))) continue
     }
-    if (/^-DGEA_EMBEDDED_GEAPP_HOST=|^-DGEA_GEAPP_ABI=|^-DGEA_GEAPP_TRUST_ROOTS=|^-DGEA_GEAPP_REVOCATION_URL=/.test(flag)) continue
+    if (/^-DGEA_EMBEDDED_GEAPP_HOST=|^-DGEA_GEAPP_ABI=|^-DGEA_GEAPP_TRUST_ROOTS=|^-DGEA_GEAPP_REVOCATION_URL=|^-DGEA_GEAPP_BUNDLE=/.test(flag)) continue
     // The host app's id names generated headers; the program's own replace them.
     if (flag === `-DGEA_EMBEDDED_APP=${homeId}`) continue
     out.push(flag)
@@ -185,6 +187,23 @@ function newerThan(target, sources) {
   if (!existsSync(target)) return false
   const time = statSync(target).mtimeMs
   return sources.every((source) => existsSync(source) && statSync(source).mtimeMs <= time)
+}
+
+// The files a compiled object was built from, by the compiler's own account
+// (-MD): its source and every header it included. Missing, the object is
+// treated as stale -- a header changed under an object rebuilt from its .cpp
+// alone leaves a program whose type layouts differ from Home's.
+export function depfileInputs(text) {
+  const body = text.replace(/\\\r?\n/g, ' ')
+  const colon = body.search(/:(\s|$)/)
+  if (colon < 0) return null
+  return body.slice(colon + 1).split(/(?<!\\)\s+/).filter(Boolean).map((name) => name.replace(/\\(.)/g, '$1'))
+}
+
+function objectFresh(object, depfile, extra) {
+  if (!existsSync(depfile)) return false
+  const inputs = depfileInputs(readFileSync(depfile, 'utf8'))
+  return inputs !== null && newerThan(object, [...inputs, ...extra])
 }
 
 function readelfFor(compiler) {
@@ -324,6 +343,28 @@ function installOnBoard({ ctx, selection, app, env, packageDir, geappFile, log }
   }
 }
 
+// Every GeaOS package comes out signed with the identity in
+// ~/.geastack/signing.json (signing-identity.mjs), so a device shows who made
+// it; with none set, the package is unsigned and devices say so.
+function signBuiltPackage(geappFile, env, log) {
+  let signing
+  try {
+    signing = defaultSigning(env)
+  } catch (error) {
+    fail(`cannot read the signing setup: ${error.message}`, ExitCode.usage)
+  }
+  if (!signing) return
+  try {
+    const identity = readIdentity(signing.identity)
+    const certificate = signing.certificate ? readJsonFile(signing.certificate) : null
+    writeFileSync(geappFile, signGeapp(readFileSync(geappFile), identity, certificate))
+    const via = certificate?.issuer ? `, certified by ${certificate.issuer.name}` : certificate ? ', certified' : ', no certificate: devices show it as unverified'
+    log(`signed ${path.basename(geappFile)} as ${identity.developer}${via}`)
+  } catch (error) {
+    fail(`cannot sign ${path.basename(geappFile)} with ${signing.identity}: ${error.message} (GEA_SIGN=0 builds it unsigned)`, ExitCode.usage)
+  }
+}
+
 // A built .geapp (from gea app build, or one someone sent) onto a board.
 export function installGeappFile({ ctx, selection, env = ctx.env || process.env, geappFile, stdout = console.log }) {
   const entries = readGeapp(readFileSync(geappFile))
@@ -457,10 +498,11 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
   sources.forEach((source, index) => {
     const object = objectFor(source, index)
     objects.push(object)
-    if (!flagsChanged && newerThan(object, [source, sourceList])) return
+    const depfile = object.replace(/\.o$/, '.d')
+    if (!flagsChanged && objectFresh(object, depfile, [source, sourceList])) return
     jobs.push(async () => {
       log(`c++ ${path.relative(ctx.projectRoot, source)}`)
-      await run(home.compiler, [`@${flagsFile}`, '-c', source, '-o', object], { cwd: generatedDir, env, label: `compiling ${source}` })
+      await run(home.compiler, [`@${flagsFile}`, '-MD', '-MF', depfile, '-c', source, '-o', object], { cwd: generatedDir, env, label: `compiling ${source}` })
     })
   })
   const crtFlags = programArch(home.flags).filter((flag) => /^-march=|^-mabi=|^-mtune=|^-specs=/.test(flag))
@@ -505,16 +547,9 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
   const imports = programImports(readelf, so)
   const missing = [...imports].filter((name) => !exported.has(name) && !LOADER_PROVIDED.has(name)).sort()
   if (missing.length) {
-    const keepFile = sdk.homeRoot && sdk.keep ? path.join(sdk.homeRoot, sdk.keep) : ''
-    if (keepFile) {
-      const existing = existsSync(keepFile) ? readFileSync(keepFile, 'utf8') : ''
-      const have = new Set(existing.split('\n').map((line) => line.trim()))
-      const added = missing.filter((name) => !have.has(name))
-      if (added.length) writeFileSync(keepFile, existing + (existing.endsWith('\n') || !existing ? '' : '\n') + added.join('\n') + '\n')
-      stderr(`[geapp] ${app.id} imports ${missing.length} symbol(s) Home does not export; ${added.length} added to ${keepFile}.`)
-    }
+    stderr(`[geapp] ${app.id} imports ${missing.length} symbol(s) Home does not export:`)
     stderr(missing.slice(0, 40).map((name) => `  ${name}`).join('\n') + (missing.length > 40 ? `\n  ... ${missing.length - 40} more` : ''))
-    fail(`Rebuild Home (gea build --board <alias> --app ${homeId}) so it exports what ${app.id} imports, then flash it.`, ExitCode.buildFailed)
+    fail(`Home exports its framework, libc and libstdc++; these are none of them. If Home is older than the framework ${app.id} builds against, rebuild Home (gea build --board <alias> --app ${homeId}) and flash it.`, ExitCode.buildFailed)
   }
 
   const targetKey = programTargetKey(home.compiler)
@@ -540,9 +575,6 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
   writeFileSync(path.join(packageDir, abiEntryName), abiRecord.entry)
   const imageBytes = programImageBytes(spawnSync(readelf, ['-lW', so], { encoding: 'utf8' }).stdout || '')
   if (!imageBytes) fail(`${app.id}: the linked program has no loadable segment (${so}).`, ExitCode.buildFailed)
-  if (sdk.maxProgramBytes && imageBytes > sdk.maxProgramBytes) {
-    fail(`${app.id} needs ${Math.ceil(imageBytes / 1024)} KB of memory once loaded; ${sdk.board} runs programs up to ${Math.ceil(sdk.maxProgramBytes / 1024)} KB (Home's gea.targets.esp32.geapp.maxProgramBytes).`, ExitCode.buildFailed)
-  }
   const manifest = {
     id: app.id,
     name: app.name || app.id,
@@ -572,6 +604,7 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
     [programEntryName(targetKey), readFileSync(so)],
     [abiEntryName, abiRecord.entry]
   ]))
+  signBuiltPackage(geappFile, env, log)
   const size = statSync(so).size
   log(`${app.id}: ${(size / 1024).toFixed(0)} KiB program, ABI ${sdk.abi} (${abiRecord.layouts} type layouts, ${abiRecord.signatures} import signatures recorded) -> ${packageDir} and ${geappFile}`)
 

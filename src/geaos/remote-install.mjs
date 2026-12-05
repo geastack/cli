@@ -53,7 +53,7 @@ export function remoteRemove(host, id, options) {
   return request(host, `/apps/${id}`, { method: 'DELETE' }, options)
 }
 
-// A signed revocation list (geapp-sign.mjs signRevocations) for Home to take.
+// Gea Stack's signed revocation list (signed by its root, outside this CLI) for Home to take.
 export function remoteRevocations(host, list, options) {
   return request(host, '/trust/revocations', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(list) }, options)
 }

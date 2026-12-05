@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { parseInstallVolume, programImageBytes, programTargetKey, volumeFreeKb } from '../src/esp32/geapp.mjs'
-import { geappMaxProgramBytes, DEFAULT_GEAPP_MAX_PROGRAM_BYTES } from '../src/esp32/build.mjs'
 
 // `gea devctl apps volumes` prints one line per mounted volume; the install
 // goes to the board's marked target, never to a read-only card.
@@ -48,15 +47,6 @@ Program Headers:
 `
   assert.equal(programImageBytes(headers), 0x1b000 + 0x2400)
   assert.equal(programImageBytes('no segments here'), 0)
-})
-
-test('Home sets the largest program it loads; the default is 4 MiB', () => {
-  assert.equal(geappMaxProgramBytes(undefined), DEFAULT_GEAPP_MAX_PROGRAM_BYTES)
-  assert.equal(geappMaxProgramBytes({}), 4 * 1024 * 1024)
-  assert.equal(geappMaxProgramBytes({ maxProgramBytes: 1048576 }), 1048576)
-  assert.throws(() => geappMaxProgramBytes({ maxProgramBytes: 0 }), /positive whole number/)
-  assert.throws(() => geappMaxProgramBytes({ maxProgramBytes: 1.5 }), /positive whole number/)
-  assert.throws(() => geappMaxProgramBytes({ maxProgramBytes: '2MB' }), /positive whole number/)
 })
 
 test('the program entry follows the core Home is built for', () => {

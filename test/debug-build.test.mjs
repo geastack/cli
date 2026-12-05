@@ -31,7 +31,6 @@ const debugEnvOf = (fixture) => ({
   GEA_ENGINE_DIR: fixture.installed('engine'),
   GEA_HOST_DIR: fixture.installed('host'),
   GEA_ELEMENTS_DIR: fixture.installed('elements'),
-  GEA_GEAOS_PACKAGE_DIR: fixture.installed('geaos'),
   GEA_CHIPS_DIR: fixture.installed('chips')
 })
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Writes a GeaOS .geapp package: one file carrying an app's manifest, icon
 // and the program for one or more targets. The layout is the one
-// core/packages/geaos/geaos.h documents and geaos_package.cpp reads:
+// @geastack/geaos src/geaos.h documents and geaos_package.cpp reads:
 //
 //   header  "GEAPKG\x1a\0" | u16 format=1 | u16 entryCount | u32 indexOffset |
 //           u32 indexSize | u32 indexCrc32 | 8 zero bytes          (32 bytes)

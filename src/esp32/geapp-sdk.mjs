@@ -137,7 +137,7 @@ export function writeSdk({ sdk, buildConfig, exportsText, homeAbiText = '', comp
     // machine's absolute path.
     compilerTool: toolRelativeDir(compiler),
     flags: storedFlags,
-    sdk: { ...sdk, homeRoot: '', keep: '' },
+    sdk: { ...sdk, homeRoot: '' },
     buildConfig,
     exports: exportsText,
     // Home's type layouts and export signatures (dwarf-abi.mjs): a program
