@@ -1,5 +1,5 @@
 // Remote install over Wi-Fi: the CLI side of the routes a GeaOS Home serves on
-// its HTTP server (targets/esp32/geapp/geapp_http.cpp, port 8080).
+// its HTTP server (@geastack/geaos hosts/esp32/geapp_http.cpp, port 8080).
 //
 //   GET    /apps                         installed apps and volumes
 //   POST   /apps/install[?volume=<id>]   body: a .geapp package

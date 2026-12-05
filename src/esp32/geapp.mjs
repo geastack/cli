@@ -29,7 +29,7 @@ import { loadSdk, writeSdk } from './geapp-sdk.mjs'
 // Where a firmware without the APPS registry command (built before it) keeps
 // its apps: the folder layout pushed file by file.
 const LEGACY_APPS_DIR = '/nand/apps'
-// The program entry Home's loader reads (targets/esp32/geapp/geapp_host.h),
+// The program entry Home's loader reads (@geastack/geaos hosts/esp32/geapp_host.h),
 // by the core Home's compiler builds for.
 export function programTargetKey(compiler) {
   return /xtensa-esp32s3-elf-/.test(path.basename(compiler)) ? 'esp32-xtensa-s3' : 'esp32-riscv32'

@@ -393,7 +393,7 @@ test('the CrowPanel Advanced 5.0 composes on the esp32-p4 base: hosted C6, SC233
   // same JSON shape as the S3, plus the P4's own hosted radio and MIPI camera.
   const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..')
   const catalog = loadChipCatalogFromDir(path.join(repo, 'core/packages/chips'))
-  const definition = JSON.parse(readFileSync(path.join(repo, 'targets/targets/esp32-p4-elecrow-crowpanel-advanced-5.0.json'), 'utf8'))
+  const definition = JSON.parse(readFileSync(path.join(repo, 'targets/targets/esp32-p4/elecrow/crowpanel-advanced-5.0.json'), 'utf8'))
   const target = normalizeCustomTarget(definition, catalog)
 
   assert.equal(target.extends, 'esp32-p4')
