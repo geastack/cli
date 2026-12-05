@@ -2,10 +2,11 @@ import path from 'node:path'
 
 import { ExitCode, fail } from '../errors.mjs'
 import { exists, readJson } from '../fs-utils.mjs'
+import { resolveInstalledPackageDir } from '../context.mjs'
 
 // Built-in targets are DATA shipped by @geastack/targets (targets.json at the
 // package root). Each entry names an adapter and where its project lives; the
-// project may sit in another package (geaos boards live in @geastack/geaos).
+// project may sit in another installed package, which the entry names.
 export function loadTargets(ctx) {
   if (!ctx.targetsRoot) return {}
   const file = path.join(ctx.targetsRoot, 'targets.json')
@@ -46,5 +47,5 @@ function packageDirFor(ctx, packageName) {
   for (const field of Object.keys(ctx)) {
     if (typeof ctx.packageName === 'function' && ctx.packageName(field) === packageName) return ctx[field]
   }
-  return ''
+  return resolveInstalledPackageDir(packageName, ctx.projectRoot)
 }

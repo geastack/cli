@@ -170,12 +170,6 @@ function withUnknownRelocation(elf) {
   return out
 }
 
-// The program padded with zeros after its last byte: the loader reads only
-// its segments, so it still runs.
-function padded(elf, size) {
-  return Buffer.concat([elf, Buffer.alloc(size - elf.length)])
-}
-
 // The program with its last PT_LOAD segment's memory size grown past `limit`.
 function withHugeSegment(elf, limit) {
   const out = Buffer.from(elf)
@@ -191,7 +185,6 @@ function withHugeSegment(elf, limit) {
 
 // --- checks -----------------------------------------------------------------
 
-const list = usb ? { maxProgramBytes: Number(opt('max-program-bytes', 4 * 1024 * 1024)) } : await (await fetch(homeUrl(host, '/apps'))).json()
 console.log(`Home ${usb ? 'over USB' : `at ${host}`}; ${manifest.id}, program ${programEntry.data.length} bytes`)
 await devctl('back')
 check(await waitForApp('home'), 'Home is in front')
@@ -214,21 +207,10 @@ async function refusedAtLaunch(label, program, pattern) {
 }
 await refusedAtLaunch('unknown relocation', withUnknownRelocation(programEntry.data), /unsupported relocation type 200/)
 
-// The largest program the board runs: Home's limit, read from what it
-// reports, else the default.
-const maxProgramBytes = list.maxProgramBytes || 4 * 1024 * 1024
-{
-  const atLimit = await install(padded(programEntry.data, maxProgramBytes))
-  check(atLimit.status === 200, `at the limit (${maxProgramBytes} bytes): installs (${atLimit.status} ${atLimit.body})`)
-  await devctl('apps', 'launch', manifest.id)
-  check(await waitForApp(manifest.id), 'at the limit: runs')
-  await devctl('back')
-  check(await waitForApp('home'), 'at the limit: back to Home')
-
-  const over = await install(padded(programEntry.data, maxProgramBytes + 1))
-  check(over.status === 422 && /runs apps up to/.test(over.body), `one byte over: refused at install (${over.status} ${over.body})`)
-}
-await refusedAtLaunch('memory over the limit', withHugeSegment(programEntry.data, maxProgramBytes), /runs apps up to/)
+// No fixed limit: a program is refused when it is larger than the PSRAM the
+// board has free for apps. 64 MiB is more than any board carries.
+const beyondMemory = 64 * 1024 * 1024
+await refusedAtLaunch('memory beyond what is free', withHugeSegment(programEntry.data, beyondMemory), /free for apps/)
 
 const restored = await installBytes(original)
 check(restored.status === 200, `${manifest.id} reinstalled as built (${restored.status})`)

@@ -4,7 +4,7 @@ import http from 'node:http'
 
 import { homeUrl, remoteInstall, remoteList, remoteRemove, remoteRevocations } from '../src/geaos/remote-install.mjs'
 
-// A stand-in for Home's routes (targets/esp32/geapp/geapp_http.cpp).
+// A stand-in for Home's routes (@geastack/geaos hosts/esp32/geapp_http.cpp).
 async function fakeHome(handler) {
   const server = http.createServer(handler)
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))

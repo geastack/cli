@@ -9,7 +9,7 @@
 //
 // --wifi (or --host <ip>) does install, list and remove over the network
 // instead of USB, through the routes Home serves on port 8080.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { flag, option } from '../args.mjs'
@@ -18,7 +18,8 @@ import { ExitCode, fail } from '../errors.mjs'
 import { esp32BuildDir } from '../esp32/build.mjs'
 import { exportGeappSdk, installGeappFile } from '../esp32/geapp.mjs'
 import { formatRemoteList, remoteInstall, remoteList, remoteRemove, remoteRevocations } from '../geaos/remote-install.mjs'
-import { certificateSubject, createIdentity, issueCertificate, publicIdentity, publicIdentityPath, signGeapp, signRevocations } from '../geapp-sign.mjs'
+import { createIdentity, publicIdentity, publicIdentityPath, signGeapp } from '../geapp-sign.mjs'
+import { defaultSigning, geastackHome, isKeychainReference, readIdentity, readJsonFile, signingConfigPath, storeKeychainIdentity } from '../signing-identity.mjs'
 import { discoverHomes } from '../geaos/discover.mjs'
 import { buildCommand, devctlCommand, selectBoard } from './board.mjs'
 
@@ -36,16 +37,15 @@ export const appUsage = `Usage:
   --host <ip>       the same, at this address
   --volume <id>     install onto this volume (Wi-Fi installs)
 
-Signing (Ed25519; devices label apps "verified" when a trusted root vouches for the developer):
+Signing (Ed25519; devices label apps "verified" when Gea Stack certified the developer, and still run unsigned ones):
   gea app keygen  --developer <id> --out <identity.json>            a new developer identity (keep it secret), and
-                                                                    <identity>.public.json, the half to send for a certificate
-  gea app certify --root <root.json> --public <developer.public.json> --expires <YYYY-MM-DD> --out <cert.json>
-  gea app certify --root <root.json> --developer <id> --key <base64> --expires <YYYY-MM-DD> --out <cert.json>
-                                                                    a root vouches for a developer's key (developer program);
-                                                                    never takes a private identity
-  gea app revoke  --root <root.json> --out <revocations.json> <developer|key>...
-                                                                    a root's revocation list (all it revokes, as of now); Homes fetch it when online
-  gea app revoke  --list <revocations.json> --wifi|--host <ip>      push a list to a Home now
+                                                                    <identity>.public.json, the half to send Gea Stack for a certificate
+  gea app keygen  --developer <id> --keychain [--out <id.public.json>]
+                                                                    the same, kept in the macOS keychain as keychain:<id>
+  gea app signing --identity <identity> [--certificate <cert.json>]   what every GeaOS build signs with (~/.geastack/signing.json)
+  gea app signing                                                   show it
+  <identity>: a JSON file or keychain:<id>
+  gea app revoke  --list <revocations.json> --wifi|--host <ip>      push Gea Stack's signed revocation list to a Home now
   gea app sign    <file.geapp> --identity <identity.json> [--certificate <cert.json>]
   gea app build|install ... --identity <identity.json> [--certificate <cert.json>]   sign as part of the build`
 
@@ -88,7 +88,24 @@ export async function appCommand(ctx, parsed, rest, options) {
     case 'keygen': {
       const developer = String(option(parsed, 'developer', '') || '')
       const out = String(option(parsed, 'out', '') || '')
-      if (!developer || !out) fail('gea app keygen expects --developer <id> --out <identity.json>.', ExitCode.usage)
+      if (flag(parsed, 'keychain')) {
+        if (!developer) fail('gea app keygen --keychain expects --developer <id>.', ExitCode.usage)
+        const publicOut = out || path.join(geastackHome(options.env || process.env), 'signing', `${developer}.public.json`)
+        const publicFile = path.resolve(ctx.cwd, publicOut)
+        if (existsSync(publicFile)) fail(`${publicOut} exists; an identity is never overwritten.`, ExitCode.usage)
+        let identity, reference
+        try {
+          identity = createIdentity(developer)
+          reference = storeKeychainIdentity(identity, { label: String(option(parsed, 'label', '') || '') || undefined, comment: `Gea Stack signing identity ${developer}; public key ${identity.key}` })
+        } catch (error) {
+          fail(`gea app keygen: ${error.message}`, ExitCode.usage)
+        }
+        mkdirSync(path.dirname(publicFile), { recursive: true })
+        writeFileSync(publicFile, JSON.stringify(publicIdentity(identity), null, 2) + '\n')
+        options.stdout(`stored ${reference} in the keychain (secret) and wrote ${publicOut} (send this one to be certified); public key ${identity.key}`)
+        return 0
+      }
+      if (!developer || !out) fail('gea app keygen expects --developer <id> --out <identity.json>, or --developer <id> --keychain.', ExitCode.usage)
       const file = path.resolve(ctx.cwd, out)
       const publicOut = publicIdentityPath(out)
       const publicFile = path.resolve(ctx.cwd, publicOut)
@@ -105,47 +122,39 @@ export async function appCommand(ctx, parsed, rest, options) {
       options.stdout(`wrote ${out} for ${developer} (secret: keep it) and ${publicOut} (send this one to be certified); public key ${identity.key}`)
       return 0
     }
-    case 'certify': {
-      const root = readJsonOption(ctx, parsed, 'root')
-      const expires = Date.parse(String(option(parsed, 'expires', '') || ''))
-      const out = String(option(parsed, 'out', '') || '')
-      if (!Number.isFinite(expires) || !out) fail('gea app certify expects --expires <YYYY-MM-DD> --out <cert.json>.', ExitCode.usage)
-      const fromFile = option(parsed, 'public', '') ? 'public' : option(parsed, 'identity', '') ? 'identity' : ''
-      const developer = String(option(parsed, 'developer', '') || '')
-      const key = String(option(parsed, 'key', '') || '')
-      if (!fromFile && !(developer && key)) fail('gea app certify expects --public <developer.public.json>, or --developer <id> --key <base64>.', ExitCode.usage)
-      let subject, certificate
-      try {
-        subject = certificateSubject(fromFile ? readJsonOption(ctx, parsed, fromFile) : { developer, key })
-        certificate = issueCertificate(root, subject.developer, subject.key, Math.floor(expires / 1000))
-      } catch (error) {
-        fail(`gea app certify: ${error.message}`, ExitCode.usage)
+    case 'signing': {
+      const env = options.env || process.env
+      const file = signingConfigPath(env)
+      const identity = option(parsed, 'identity', '')
+      if (!identity) {
+        const current = defaultSigning(env)
+        options.stdout(current ? `GeaOS builds sign with ${current.identity}${current.certificate ? ` (certificate ${current.certificate})` : ' (no certificate: unverified)'}` : `GeaOS builds are unsigned; set an identity with gea app signing --identity <identity> --certificate <cert.json>`)
+        return 0
       }
-      writeFileSync(path.resolve(ctx.cwd, out), JSON.stringify(certificate, null, 2) + '\n')
-      options.stdout(`certified ${subject.developer} until ${new Date(expires).toISOString().slice(0, 10)}`)
+      const certificatePath = String(option(parsed, 'certificate', '') || '')
+      const resolve = (value) => (isKeychainReference(value) || value.startsWith('~/') ? value : path.resolve(ctx.cwd, value))
+      try {
+        const loaded = readIdentity(String(identity), ctx.cwd)
+        if (certificatePath) {
+          const certificate = readJsonFile(certificatePath, ctx.cwd)
+          if (certificate.developer !== loaded.developer || certificate.key !== loaded.key) throw new Error(`${certificatePath} certifies ${certificate.developer}'s key, not ${loaded.developer}'s`)
+        }
+      } catch (error) {
+        fail(`gea app signing: ${error.message}`, ExitCode.usage)
+      }
+      mkdirSync(path.dirname(file), { recursive: true })
+      writeFileSync(file, JSON.stringify({ identity: resolve(String(identity)), ...(certificatePath ? { certificate: resolve(certificatePath) } : {}) }, null, 2) + '\n')
+      options.stdout(`GeaOS builds now sign with ${identity} (${file})`)
       return 0
     }
     case 'revoke': {
-      const listFile = option(parsed, 'list', '')
-      if (listFile) {
-        const host = await remoteHost(ctx, parsed, options)
-        if (!host) fail('gea app revoke --list pushes to a Home: pass --wifi or --host <ip>.', ExitCode.usage)
-        const list = readJsonOption(ctx, parsed, 'list')
-        await remoteRevocations(host, list)
-        options.stdout(`${host} took the list issued ${new Date(list.issued * 1000).toISOString()} (${list.revoked.length} revoked)`)
-        return 0
-      }
-      const root = readJsonOption(ctx, parsed, 'root')
-      const out = String(option(parsed, 'out', '') || '')
-      if (!out) fail('gea app revoke expects --out <revocations.json>.', ExitCode.usage)
-      let list
-      try {
-        list = signRevocations(root, args.map(String))
-      } catch (error) {
-        fail(`gea app revoke: ${error.message}`, ExitCode.usage)
-      }
-      writeFileSync(path.resolve(ctx.cwd, out), JSON.stringify(list, null, 2) + '\n')
-      options.stdout(`wrote ${out}: ${list.revoked.length} revoked, issued ${new Date(list.issued * 1000).toISOString()}`)
+      // The list is signed by Gea Stack's root; this only delivers it, and the Home checks the signature.
+      if (!option(parsed, 'list', '')) fail('gea app revoke expects --list <revocations.json> --wifi|--host <ip>.', ExitCode.usage)
+      const host = await remoteHost(ctx, parsed, options)
+      if (!host) fail('gea app revoke --list pushes to a Home: pass --wifi or --host <ip>.', ExitCode.usage)
+      const list = readJsonOption(ctx, parsed, 'list')
+      await remoteRevocations(host, list)
+      options.stdout(`${host} took the list issued ${new Date(list.issued * 1000).toISOString()} (${list.revoked.length} revoked)`)
       return 0
     }
     case 'sign': {
@@ -205,8 +214,18 @@ function readJsonOption(ctx, parsed, name) {
   }
 }
 
+function readIdentityOption(ctx, parsed, name) {
+  const value = option(parsed, name, '')
+  if (!value) fail(`expected --${name} <identity.json | keychain:<id>>.`, ExitCode.usage)
+  try {
+    return readIdentity(String(value), ctx.cwd)
+  } catch (error) {
+    fail(`cannot read --${name} ${value}: ${error.message}`, ExitCode.usage)
+  }
+}
+
 function signFile(ctx, parsed, geappFile, options) {
-  const identity = readJsonOption(ctx, parsed, 'identity')
+  const identity = readIdentityOption(ctx, parsed, 'identity')
   const certificate = option(parsed, 'certificate', '') ? readJsonOption(ctx, parsed, 'certificate') : null
   try {
     writeFileSync(geappFile, signGeapp(readFileSync(geappFile), identity, certificate))

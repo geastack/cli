@@ -94,7 +94,7 @@ function boardDebugContext(ctx, env, debuggerRoot) {
   for (const [field, key, relative] of [
     ['targetsRoot', 'GEA_TARGETS_ROOT', 'targets'],
     ['compilerPackageDir', 'GEA_COMPILER_DIR', 'compiler'],
-    ...['core', 'engine', 'host', 'chips', 'elements', 'geaos'].map(name => [name + 'PackageDir', 'GEA_' + name.toUpperCase() + (name === 'geaos' ? '_PACKAGE_DIR' : '_DIR'), 'core/packages/' + name]),
+    ...['core', 'engine', 'host', 'chips', 'elements'].map(name => [name + 'PackageDir', 'GEA_' + name.toUpperCase() + '_DIR', 'core/packages/' + name]),
     ['pluginPackageDir', 'GEA_PLUGIN_DIR', 'core/packages/geatsc-plugin-gea']
   ]) { const directory = path.join(stack, relative); if (!env[key] && existsSync(path.join(directory, 'package.json'))) debugCtx[field] = directory }
   return debugCtx

@@ -4,12 +4,14 @@ import { createHash } from 'node:crypto'
 import { appForNativeDebugger, resolveBuildConfig, writeBuildConfig } from '../build-config.mjs'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { deflateRawSync } from 'node:zlib'
 
 import { geastackHome } from '../boards/config.mjs'
 import { loadChipCatalogFromDir, writeCustomTarget } from '../boards/custom-target.mjs'
 import { resolveButtons, writeButtonsHeader } from '../boards/buttons.mjs'
 import { CliError, ExitCode, fail } from '../errors.mjs'
-import { appCmakeMeta, appCmakeLdFragments, appTargetConfig, appTargetPaths } from '../manifest.mjs'
+import { appCmakeMeta, appCmakeLdFragments, appTargetConfig, appTargetPaths, findAppById } from '../manifest.mjs'
 import { quietSteps, runQuiet } from '../run.mjs'
 import { resolveAppCapabilities, withRendererFeatureDefines } from './capabilities.mjs'
 import { bindManagedComponents, prepareCapabilityDependencies } from './dependencies.mjs'
@@ -765,20 +767,15 @@ function preparePartitions(app, config, buildDir, targetId) {
       .filter(Boolean)
       .join(';')
     let appDefinesWithHost = appDefines
+    let bundleEmbed = ''
     const appLinkOptions = [...appEsp32Config.linkOptions]
     if (geappHost) {
-      const keepLd = writeGeappKeepScript(app, appEsp32Config.geapp, binaryDir)
-      if (keepLd) appLinkOptions.push(keepLd)
       // A program's allocation pools die with its image: chunks a pool keeps
       // for reuse are never handed back, so every launch would strand them.
       // Compact allocation returns each cell to the heap when it is freed.
       // It is part of the ABI: Home and every program agree on it.
       const hostDefines = [appDefines, 'GEA_RUNTIME_COMPACT_ALLOCATION'].filter(Boolean).join(';')
-      // The largest program Home loads (its image in PSRAM): enforced when a
-      // program is built, when it is installed, and when it is loaded. Not
-      // part of the ABI -- a new limit refuses programs, never breaks them.
-      const maxProgramBytes = geappMaxProgramBytes(appEsp32Config.geapp)
-      const abi = writeGeappSdk(ctx, binaryDir, { selection, app, defines: hostDefines, cssDpr, maxProgramBytes, idfPath: env.IDF_PATH })
+      const abi = writeGeappSdk(ctx, binaryDir, { selection, app, defines: hostDefines, cssDpr, idfPath: env.IDF_PATH })
       // Roots of the developer program this Home trusts (base64 Ed25519 keys):
       // apps signed by a developer they certified show as verified.
       const trustRoots = (appEsp32Config.geapp?.trustRoots || []).map(String)
@@ -786,7 +783,20 @@ function preparePartitions(app, config, buildDir, targetId) {
       // Where Home fetches the developer program's revocation list (gea app revoke).
       const revocationUrl = String(appEsp32Config.geapp?.revocationUrl || '')
       if (revocationUrl && !/^https?:\/\/[^\s"\\;]+$/.test(revocationUrl)) fail(`gea.targets.esp32.geapp.revocationUrl: ${revocationUrl} is not an http(s) URL.`, ExitCode.usage)
-      appDefinesWithHost = [hostDefines, 'GEA_EMBEDDED_GEAPP_HOST=1', `GEA_GEAPP_ABI="${abi}"`, `GEA_GEAPP_MAX_PROGRAM_BYTES=${maxProgramBytes}`, trustRoots.length && `GEA_GEAPP_TRUST_ROOTS="${trustRoots.join(',')}"`, revocationUrl && `GEA_GEAPP_REVOCATION_URL="${revocationUrl}"`].filter(Boolean).join(';')
+      // Apps Home ships inside its own image and installs at boot when they
+      // are missing or differ (gea.targets.esp32.geapp.bundle): a fresh Home
+      // always has them. The bundle is filled after Home links (each app
+      // builds against this Home); see bundleGeapps.
+      const bundled = geappBundleIds(appEsp32Config.geapp)
+      if (bundled.length) {
+        const bundleFile = geappBundleFile(binaryDir)
+        if (!dryRun && !existsSync(bundleFile)) {
+          mkdirSync(path.dirname(bundleFile), { recursive: true })
+          writeFileSync(bundleFile, encodeGeappBundle([]))
+        }
+        bundleEmbed = `gea_geapp_bundle=${bundleFile}`
+      }
+      appDefinesWithHost = [hostDefines, 'GEA_EMBEDDED_GEAPP_HOST=1', bundled.length && 'GEA_GEAPP_BUNDLE=1', `GEA_GEAPP_ABI="${abi}"`, trustRoots.length && `GEA_GEAPP_TRUST_ROOTS="${trustRoots.join(',')}"`, revocationUrl && `GEA_GEAPP_REVOCATION_URL="${revocationUrl}"`].filter(Boolean).join(';')
       log(`Home: programs build against ABI ${abi}`)
     }
     const esp32Config = appEsp32Config
@@ -807,8 +817,8 @@ function preparePartitions(app, config, buildDir, targetId) {
       GEA_EMBEDDED_APP_COMPONENT_REQUIRES: esp32Config.componentRequires.join(';'),
       GEA_EMBEDDED_APP_LINK_OPTIONS: appLinkOptions.join(';'),
       // `symbol=file` pairs; CMake splits each on the first '='.
-      GEA_EMBEDDED_APP_EMBED_FILES: Object.entries(esp32Config.embedFiles)
-        .map(([symbol, file]) => `${symbol}=${path.join(app.root, file)}`)
+      GEA_EMBEDDED_APP_EMBED_FILES: [...Object.entries(esp32Config.embedFiles).map(([symbol, file]) => `${symbol}=${path.join(app.root, file)}`), bundleEmbed]
+        .filter(Boolean)
         .join(';'),
       GEA_EMBEDDED_APP_PARTITION_DATA: partitionPayloads,
       // gea.compilerPlugins: the app's own geatsc plugins, e.g. one declaring
@@ -858,22 +868,6 @@ function preparePartitions(app, config, buildDir, targetId) {
   return { buildDir, binaryDir, sdkconfigFile, defaultsFile, appSdkconfigFile, defaultsArg, idfArgs, childEnv, capabilities, sourceSet, images: buildImages(buildDir) }
 }
 
-// gea.targets.esp32.geapp.keep: the symbols programs import from Home that
-// nothing in Home calls itself, one per line. An implicit linker script of
-// EXTERN() entries keeps them through --gc-sections; `gea build --geapp`
-// appends what a program needs and Home lacks.
-function writeGeappKeepScript(app, geapp, binaryDir) {
-  if (!geapp?.keep) return ''
-  const file = path.join(app.root, geapp.keep)
-  const symbols = existsSync(file)
-    ? readFileSync(file, 'utf8').split('\n').map((line) => line.trim()).filter((line) => line && !line.startsWith('#'))
-    : []
-  const script = path.join(binaryDir, 'geapp-keep.ld')
-  const body = symbols.length ? `EXTERN(\n${symbols.join('\n')}\n)\n` : '/* no program imports to keep */\n'
-  if (!existsSync(script) || readFileSync(script, 'utf8') !== body) writeFileSync(script, body)
-  return script
-}
-
 // Home's program ABI: what every program shares with Home beyond what its
 // package records. The package records the type layouts and the signatures of
 // the imports it was compiled against, and the device checks those against its
@@ -912,19 +906,41 @@ function idfRelease(idfPath) {
   return { version: espIdfVersion(idfPath)?.full || 'unknown', tools }
 }
 
-// gea.targets.esp32.geapp.maxProgramBytes in Home's package.json, else 4 MiB:
-// room for the largest demo program several times over, a quarter of the
-// smallest PSRAM a GeaOS board carries.
-export const DEFAULT_GEAPP_MAX_PROGRAM_BYTES = 4 * 1024 * 1024
-
-export function geappMaxProgramBytes(geapp) {
-  const value = geapp?.maxProgramBytes
-  if (value === undefined || value === null) return DEFAULT_GEAPP_MAX_PROGRAM_BYTES
-  if (!Number.isInteger(value) || value <= 0) throw new Error(`gea.targets.esp32.geapp.maxProgramBytes must be a positive whole number of bytes (got ${JSON.stringify(value)})`)
-  return value
+export function geappBundleIds(geapp) {
+  const ids = Array.isArray(geapp?.bundle) ? geapp.bundle.map(String) : []
+  for (const id of ids) if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) fail(`gea.targets.esp32.geapp.bundle: ${id} is not an app id.`, ExitCode.usage)
+  return ids
 }
 
-function writeGeappSdk(ctx, binaryDir, { selection, app, defines, cssDpr, maxProgramBytes, idfPath }) {
+export function geappBundleFile(binaryDir) {
+  return path.join(binaryDir, 'geapp-bundle', 'bundle.bin')
+}
+
+// The apps Home carries in its image, as Home reads them (geapp_bundle.cpp):
+// "GEABNDL2", a u32 count, then per app a u16 id length, the id, a u32 stored
+// size, a u32 package size and the package as a raw deflate stream (Home
+// inflates it with the ROM's tinfl); little-endian throughout. A package is
+// mostly code and tables and deflates to about half, flash Home's image is
+// short of.
+export function encodeGeappBundle(apps) {
+  const parts = [Buffer.from('GEABNDL2'), u32(apps.length)]
+  for (const { id, data } of apps) {
+    const name = Buffer.from(id)
+    const length = Buffer.alloc(2)
+    length.writeUInt16LE(name.length)
+    const stored = deflateRawSync(data, { level: 9 })
+    parts.push(length, name, u32(stored.length), u32(data.length), stored)
+  }
+  return Buffer.concat(parts)
+}
+
+function u32(value) {
+  const out = Buffer.alloc(4)
+  out.writeUInt32LE(value)
+  return out
+}
+
+function writeGeappSdk(ctx, binaryDir, { selection, app, defines, cssDpr, idfPath }) {
   const { abi, defines: sortedDefines, idf, epoch } = geappAbi({
     board: selection.target,
     defines,
@@ -933,8 +949,7 @@ function writeGeappSdk(ctx, binaryDir, { selection, app, defines, cssDpr, maxPro
   })
   writeFileSync(path.join(binaryDir, 'geapp-sdk.json'), JSON.stringify({
     abi, board: selection.target, idfTarget: selection.idfTarget, home: app.id, homeRoot: app.root,
-    keep: appTargetConfig(app, 'esp32', selection.target).geapp?.keep || '',
-    defines: sortedDefines, cssDevicePixelRatio: cssDpr || null, idf, epoch, maxProgramBytes
+    defines: sortedDefines, cssDevicePixelRatio: cssDpr || null, idf, epoch
   }, null, 2) + '\n')
   return abi
 }
@@ -1089,22 +1104,85 @@ export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx
 
     detail(app ? `Building firmware for app '${app.id}' in ${prepared.buildDir}...` : 'Building firmware...')
     await ensureConfigured({ idf, prepared, env: buildEnv, dryRun, verbose, stdout, stderr })
-    await runInTarget('cmake', ['--build', prepared.binaryDir, '--parallel', buildJobs(buildEnv)], {
+    const build = (label) => runInTarget('cmake', ['--build', prepared.binaryDir, '--parallel', buildJobs(buildEnv)], {
       cwd: selection.targetDir,
       env: buildEnv,
       dryRun,
       verbose,
-      label: 'Building firmware',
+      label,
       logFile: path.join(prepared.buildDir, 'gea-build.log'),
       stdout,
       stderr
     })
+    // A Home's export tables are sized from what its last link needed; when
+    // they changed size (the first link, or Home outgrew them), it is
+    // compiled and linked once more at the new size.
+    try {
+      await build('Building firmware')
+    } catch (error) {
+      if (dryRun || !await homeTablesResized(ctx, prepared.binaryDir)) throw error
+    }
+    if (!dryRun && await homeTablesResized(ctx, prepared.binaryDir)) await build('Sizing Home\'s export tables')
   } finally {
     release()
   }
 
+  if (!dryRun && app && await bundleGeapps({ ctx, selection, app, env, prepared, stdout, stderr })) {
+    // The bundle changed: link it into Home (only the embedded data and the
+    // link step rebuild).
+    const again = acquireHeavyBuildLock({ ctx, env: buildEnv, label: `${selection.target} app=${app.id} (bundle)`, stderr })
+    try {
+      await runInTarget('cmake', ['--build', prepared.binaryDir, '--parallel', buildJobs(buildEnv)], {
+        cwd: selection.targetDir,
+        env: buildEnv,
+        dryRun,
+        verbose,
+        label: 'Linking the bundled apps into Home',
+        logFile: path.join(prepared.buildDir, 'gea-build.log'),
+        stdout,
+        stderr
+      })
+    } finally {
+      again()
+    }
+  }
+
   publishEsp32Output({ ctx, app, images: prepared.images, output, dryRun, stdout })
   return prepared
+}
+
+// True when a Home's export and layout tables were resized from its last
+// link (targets/esp32/geapp/home-exports.mjs), so it must build again.
+async function homeTablesResized(ctx, binaryDir) {
+  const header = path.join(binaryDir, 'geapp-generated', 'geapp_table_capacity.h')
+  if (!existsSync(header)) return false
+  const elf = readdirSync(binaryDir).find((name) => name.endsWith('.elf'))
+  if (!elf) return false
+  const { sizeHomeTables } = await import(pathToFileURL(path.join(ctx.targetsRoot, 'targets', 'esp32', 'geapp', 'home-exports.mjs')).href)
+  return sizeHomeTables(path.join(binaryDir, elf), header)
+}
+
+// Builds each app in Home's gea.targets.esp32.geapp.bundle against the Home
+// just built (signed like any other package) and writes the bundle Home
+// embeds. True when its bytes changed, so Home must link again.
+async function bundleGeapps({ ctx, selection, app, env, prepared, stdout, stderr }) {
+  const ids = geappBundleIds(appTargetConfig(app, 'esp32', selection.target)?.geapp)
+  if (!ids.length) return false
+  const { buildGeapp } = await import('./geapp.mjs')
+  const apps = []
+  for (const id of ids) {
+    const bundledApp = findAppById(ctx, id)
+    if (!bundledApp) fail(`gea.targets.esp32.geapp.bundle names ${id}, which is not an app in this project.`, ExitCode.usage)
+    const { geappFile } = await buildGeapp({ ctx, selection, app: bundledApp, env, homeId: app.id, stdout, stderr })
+    apps.push({ id, data: readFileSync(geappFile) })
+  }
+  const bundleFile = geappBundleFile(prepared.binaryDir || prepared.buildDir)
+  const bytes = encodeGeappBundle(apps)
+  if (existsSync(bundleFile) && readFileSync(bundleFile).equals(bytes)) return false
+  mkdirSync(path.dirname(bundleFile), { recursive: true })
+  writeFileSync(bundleFile, bytes)
+  stdout(`[geapp] Home bundles ${ids.join(', ')} (${Math.ceil(bytes.length / 1024)} KB)`)
+  return true
 }
 
 // The application image under a name the app chooses, so people handing the

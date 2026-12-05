@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // On-device fault checks for remote install (GeaOS platform plan, M8), over the
-// routes Home serves on port 8080 (targets/esp32/geapp/geapp_http.cpp):
+// routes Home serves on port 8080 (@geastack/geaos hosts/esp32/geapp_http.cpp):
 //
 //   too large       a package bigger than the volume's free space is refused
 //                   (507) before its body is taken

@@ -22,7 +22,6 @@ const geastackPackages = Object.freeze({
   chipsPackageDir: { name: '@geastack/chips', env: 'GEA_CHIPS_DIR' },
   elementsPackageDir: { name: '@geastack/elements', env: 'GEA_ELEMENTS_DIR' },
   enginePackageDir: { name: '@geastack/engine', env: 'GEA_ENGINE_DIR' },
-  geaosPackageDir: { name: '@geastack/geaos', env: 'GEA_GEAOS_PACKAGE_DIR' },
   hostPackageDir: { name: '@geastack/host', env: 'GEA_HOST_DIR' },
   pluginPackageDir: { name: '@geastack/geatsc-plugin-gea', env: 'GEA_PLUGIN_DIR' }
 })
@@ -79,7 +78,6 @@ export function createChildEnv(ctx, env = ctx.env || process.env) {
     GEA_ELEMENTS_DIR: ctx.elementsPackageDir,
     GEA_ENGINE_DIR: ctx.enginePackageDir,
     GEA_EXTRA_APP_DIRS: appendPathList(env.GEA_EXTRA_APP_DIRS, ctx.projectRoot),
-    GEA_GEAOS_PACKAGE_DIR: ctx.geaosPackageDir,
     GEA_HOST_DIR: ctx.hostPackageDir,
     GEA_PLUGIN_DIR: ctx.pluginPackageDir,
     GEA_TARGETS_ROOT: ctx.targetsRoot
