@@ -425,11 +425,41 @@ test('the CrowPanel Advanced 5.0 composes on the esp32-p4 base: hosted C6, SC233
   // The S3-only and P4-only parts stay on their own base.
   assert.throws(() => normalizeCustomTarget({ ...definition, psram: { mode: 'octal' } }, catalog), /psram is not configurable on the esp32-p4 base/)
   assert.throws(() => normalizeCustomTarget({ ...definition, mcu: 'esp32s3' }, catalog), /mcu 'esp32s3' is not supported\. Supported value: esp32p4/)
-  assert.throws(() => normalizeCustomTarget({ ...definition, extends: 'esp32-c3' }, catalog), /extends must be one of esp32-s3, esp32-p4/)
+  assert.throws(() => normalizeCustomTarget({ ...definition, extends: 'esp32-c3' }, catalog), /extends must be one of esp32-s3, esp32-p4, esp32-s31/)
   assert.throws(
     () => normalizeCustomTarget({ ...definition, camera: { ...definition.camera, sccb: { sda: 45, scl: 34 } } }, catalog),
     /GPIO 45 is assigned to both I2C SDA and camera SCCB SDA/
   )
+})
+
+test('the Waveshare ESP32-S31-Touch-LCD-4.3C composes on the esp32-s31 base: RGB panel, GT911, switched microSD supply', () => {
+  const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..')
+  const catalog = loadChipCatalogFromDir(path.join(repo, 'core/packages/chips'))
+  const definition = JSON.parse(readFileSync(path.join(repo, 'targets/targets/esp32-s31/waveshare/touch-lcd-4.3c.json'), 'utf8'))
+  const target = normalizeCustomTarget(definition, catalog)
+
+  assert.equal(target.extends, 'esp32-s31')
+  assert.equal(target.mcu, 'esp32s31')
+  // Waveshare's timing: 26MHz, two framebuffers scanned straight from PSRAM.
+  assert.equal(target.chips.display.pclkHz, 26000000)
+  assert.equal(target.chips.display.scanFramebuffers, 2)
+  assert.equal(target.chips.display.backlightActiveLow, true)
+  // GPIO49-61 exist on the S31.
+  assert.equal(target.storage.microSD.pins.power, 56)
+  assert.equal(target.storage.microSD.pins.powerActiveLevel, 0)
+
+  const header = renderBoardHeader(target)
+  assert.match(header, /SdMmcConfig storage\{ \.clk = GPIO_NUM_24, \.cmd = GPIO_NUM_25, \.data0 = GPIO_NUM_20, \.power = GPIO_NUM_56, \.powerActiveLevel = 0 \}/)
+  assert.match(header, /Ft3168TouchConfig touch\{ \.reset = GPIO_NUM_46, \.interrupt = GPIO_NUM_2, \.swapXy = false, \.mirrorX = false, \.mirrorY = false \}/)
+
+  const cmake = renderTargetCmake(target, '/out')
+  assert.match(cmake, /chip_bindings\/displays\/rgb_panel\.cpp/)
+  assert.match(cmake, /chip_bindings\/touch\/gt911\.cpp/)
+  assert.match(cmake, /GEA_EMBEDDED_DISPLAY_RGB_BOUNCE=0/)
+
+  // The S31 base sets up its own PSRAM; pins stop at GPIO61.
+  assert.throws(() => normalizeCustomTarget({ ...definition, psram: { mode: 'octal' } }, catalog), /psram is not configurable on the esp32-s31 base/)
+  assert.throws(() => normalizeCustomTarget({ ...definition, storage: { microSD: { ...definition.storage.microSD, pins: { ...definition.storage.microSD.pins, power: 62 } } } }, catalog), /storage\.microSD\.pins\.power must be an integer from 0 through 61/)
 })
 
 test('a composed target shipped by @geastack/targets needs no per-project definition', () => {

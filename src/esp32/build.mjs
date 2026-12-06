@@ -153,7 +153,7 @@ export function buildImages(buildDir) {
 }
 
 export function requireEspIdf(env, log, selection = null) {
-  const defaultVersion = espIdfVersionForTarget(selection?.target)
+  const defaultVersion = espIdfVersionForTarget(selection)
   let idf
   try {
     idf = activateEspIdf({ env, log, defaultVersion })
@@ -171,7 +171,7 @@ export function requireEspIdf(env, log, selection = null) {
 
 // The per-app sdkconfig policy: development logging, the board's stack
 // sizes, the S3 instruction cache and the BLE host exactly as the app needs.
-export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, bleOta, partitionCsv, boardConsole, boardPsram, boardRgbPanel, boardWireless = null, boardCamera = null, geappHost = false }) {
+export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, bleOta, partitionCsv, boardConsole, boardPsram, boardRgbPanel, boardWireless = null, boardCamera = null, boardChipRevision = 0, geappHost = false }) {
   const set = (key, value) => sdkconfig.set(key, value)
   const unset = (key) => sdkconfig.unset(key)
   // A board value the app's own defaults may replace. Every value this policy
@@ -356,6 +356,18 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
     else unset('CONFIG_LCD_RGB_RESTART_IN_VSYNC')
   }
 
+  // The P4's silicon revision: ESP-IDF builds for revisions below 3.0 or for
+  // 3.0 and later, and the bootloader of one refuses the other chip. The
+  // esp32-p4 base selects the v1.x boards; a v3 board says so in its JSON.
+  if (boardChipRevision === 3) {
+    for (const key of ['CONFIG_ESP32P4_SELECTS_REV_LESS_V3', 'CONFIG_ESP32P4_REV_MIN_0', 'CONFIG_ESP32P4_REV_MIN_1', 'CONFIG_ESP32P4_REV_MIN_100', 'CONFIG_ESP32P4_REV_MIN_301']) unset(key)
+    board('CONFIG_ESP32P4_REV_MIN_300', 'y')
+  } else if (boardChipRevision === 1) {
+    for (const key of ['CONFIG_ESP32P4_REV_MIN_300', 'CONFIG_ESP32P4_REV_MIN_301']) unset(key)
+    board('CONFIG_ESP32P4_SELECTS_REV_LESS_V3', 'y')
+    board('CONFIG_ESP32P4_REV_MIN_100', 'y')
+  }
+
   // Flash size follows the board, not the base target it extends: a composed
   // board declares its own, and without this a 16MB module would inherit its
   // base's 32MB and build a bootloader that maps flash it does not have.
@@ -526,9 +538,13 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
     set(`CONFIG_BOOTLOADER_LOG_LEVEL_${appBootloaderLevel}`, 'y')
     set('CONFIG_BOOTLOADER_LOG_LEVEL', String(bootloaderLevels.indexOf(appBootloaderLevel)))
   } else {
-    for (const level of ['NONE', 'ERROR', 'WARN', 'DEBUG', 'VERBOSE']) unset(`CONFIG_BOOTLOADER_LOG_LEVEL_${level}`)
-    set('CONFIG_BOOTLOADER_LOG_LEVEL_INFO', 'y')
-    set('CONFIG_BOOTLOADER_LOG_LEVEL', '3')
+    // The rev-v3 P4 bootloader at INFO is 0x6100 bytes, past the 0x6000 that
+    // fits below the partition table at 0x8000; Waveshare's P4 v3 boards log at
+    // WARN in their bootloader for the same reason.
+    const level = boardChipRevision === 3 ? 'WARN' : 'INFO'
+    for (const other of bootloaderLevels) if (other !== level) unset(`CONFIG_BOOTLOADER_LOG_LEVEL_${other}`)
+    set(`CONFIG_BOOTLOADER_LOG_LEVEL_${level}`, 'y')
+    set('CONFIG_BOOTLOADER_LOG_LEVEL', String(bootloaderLevels.indexOf(level)))
   }
 
   if (!app) return sdkconfig
@@ -637,6 +653,22 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   // WebRTC components (gea-dependencies.json `when: ["rtc"]`) follow the same
   // rule as the RTC host code below: an app seen constructing a peer connection.
   capabilities.rtc = capabilities.network && capabilities.bindings.includes('rtc')
+  // The WebSocket client SDK (gea-dependencies.json `when: ["websocket"]`) and
+  // host/websocket.cpp's ESP-IDF side follow the app's own WebSocket use, not
+  // the network capability: a fetch-only app links no WebSocket client. Home
+  // hosts programs no analysis of its source can see, so it keeps it with the
+  // network.
+  capabilities.websocket = capabilities.network && (geappHost || capabilities.bindings.includes('websocket'))
+  // A composed board's chips select their SDK components the same way
+  // (gea-dependencies.json `when: ["chip:cst9217"]`): a touch driver is pulled
+  // only for the board that has that controller.
+  if (selection.targetDefinition) {
+    const definedChips = JSON.parse(readFileSync(selection.targetDefinition, 'utf8')).chips || {}
+    for (const chip of Object.values(definedChips)) {
+      const driver = chip && typeof chip === 'object' ? String(chip.driver || chip.controller || '').toLowerCase() : ''
+      if (driver) capabilities[`chip:${driver}`] = true
+    }
+  }
   const dependencyDirectory = prepareCapabilityDependencies(selection.targetDir, binaryDir, capabilities)
   const buildConfig = writeBuildConfig(binaryDir, resolvedBuild, { capabilityDependencyDirectory: dependencyDirectory })
   const idfArgs = [`-DIDF_TARGET=${idfTarget}`, `-DGEA_BUILD_CONFIG_FILE=${cmakeValue(buildConfig.cmake)}`, `-DGEA_BUILD_CONFIG_JSON=${cmakeValue(buildConfig.json)}`, `-DGEA_BUILD_CONFIG_HASH=${buildConfig.hash}`]
@@ -648,6 +680,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   let boardRgbPanel = false
   let boardWireless = null
   let boardCamera = null
+  let boardChipRevision = 0
   // Physical buttons: the board's JSON list with the app's changes, generated
   // into a header the firmware's button service includes.
   const buttons = resolveButtons({ board: selection.buttons || [], app, platform: 'esp32', boardId: selection.target })
@@ -691,6 +724,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
     boardRgbPanel = display?.interface === 'rgb' ? { restartInVsync: display.restartInVsync !== false } : false
     boardWireless = generated.target.wireless
     boardCamera = generated.target.camera
+    boardChipRevision = generated.target.chipRevision
     log(`Generated custom board files in ${outDir} (${path.basename(generated.headerPath)}, ${path.basename(generated.cmakePath)})`)
   }
 
@@ -763,7 +797,7 @@ function preparePartitions(app, config, buildDir, targetId) {
     // Video reachability is not yet part of analysis. Keep H264 by default;
     // an app that only uses PCM/JPEG can explicitly exclude it.
     const h264Used = capabilities.network && !resolvedBuild.defines.includes('GEA_EMBEDDED_H264_UNUSED=1')
-    const appDefines = [env.GEA_NATIVE_DEBUGGER === '1' && 'GEA_NATIVE_DEBUGGER=1', env.GEA_NATIVE_DEBUGGER === '1' && `GEA_NATIVE_DEBUGGER_FPS=${debugFps(env.GEA_DEBUGGER_FPS === '0' ? undefined : env.GEA_DEBUGGER_FPS)}`, withRendererFeatureDefines(resolvedBuild.defines.join(';'), env.GEA_NATIVE_DEBUGGER === '1' ? capabilities.features.filter(f => f === 'worker-realms') : capabilities.features, { devicePixelRatio: cssDpr ? Number(cssDpr) : undefined }), cssDpr && `GEA_EMBEDDED_CSS_LAYOUT_DEVICE_PIXEL_RATIO=${cssDpr}`]
+    const appDefines = [env.GEA_NATIVE_DEBUGGER === '1' && 'GEA_NATIVE_DEBUGGER=1', env.GEA_NATIVE_DEBUGGER === '1' && `GEA_NATIVE_DEBUGGER_FPS=${debugFps(env.GEA_DEBUGGER_FPS === '0' ? undefined : env.GEA_DEBUGGER_FPS)}`, withRendererFeatureDefines(resolvedBuild.defines.join(';'), env.GEA_NATIVE_DEBUGGER === '1' ? capabilities.features.filter(f => f === 'worker-realms') : capabilities.features, { devicePixelRatio: cssDpr ? Number(cssDpr) : undefined }), cssDpr && `GEA_EMBEDDED_CSS_LAYOUT_DEVICE_PIXEL_RATIO=${cssDpr}`, !capabilities.websocket && 'GEA_EMBEDDED_WEBSOCKET_DISABLED=1']
       .filter(Boolean)
       .join(';')
     let appDefinesWithHost = appDefines
@@ -832,6 +866,7 @@ function preparePartitions(app, config, buildDir, targetId) {
       `-DGEA_EMBEDDED_CAPABILITY_NETWORK=${capabilities.network ? 1 : 0}`,
       `-DGEA_EMBEDDED_CAPABILITY_BLE=${capabilities.ble ? 1 : 0}`,
       `-DGEA_EMBEDDED_CAPABILITY_AUDIO=${capabilities.audio ? 1 : 0}`,
+      `-DGEA_EMBEDDED_CAPABILITY_WEBSOCKET=${capabilities.websocket ? 1 : 0}`,
       `-DGEA_EMBEDDED_CAPABILITY_CAMERA=${capabilities.bindings.includes('camera') ? 1 : 0}`,
       `-DGEA_EMBEDDED_CAPABILITY_RTC=${rtcUsed ? 1 : 0}`,
       `-DGEA_EMBEDDED_CAPABILITY_H264=${h264Used ? 1 : 0}`
@@ -860,6 +895,7 @@ function preparePartitions(app, config, buildDir, targetId) {
     boardRgbPanel,
     boardWireless,
     boardCamera,
+    boardChipRevision,
     geappHost
   }).save()
 

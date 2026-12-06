@@ -161,6 +161,9 @@ test('builds default only Mosaico to 6.2-dev and the board wins over IDF_PATH', 
 
   const target = 'esp32-s31-espressif-mosaico'
   assert.equal(espIdfVersionForTarget(target), '6.2-dev')
+  // A composed board on the esp32-s31 base needs the same preview IDF, whatever it is called.
+  assert.equal(espIdfVersionForTarget('esp32-s31-waveshare-touch-lcd-4.3c'), '6.2-dev')
+  assert.equal(espIdfVersionForTarget({ target: 'my-s31-board', idfTarget: 'esp32s31' }), '6.2-dev')
   const idf = requireEspIdf({ ...fixture.env, IDF_PATH: '', IDF_PYTHON_ENV_PATH: '' }, () => {}, { target })
   assert.equal(idf.idfDir, preview)
   assert.equal(idf.version.majorMinor, '6.2')
@@ -603,6 +606,14 @@ test('an ESP32-S31 is reset by the CLI after the write, with the download flag c
 
   const s3 = flashOptions({}, { idf: { version: { major: 6 } }, selection: { idfTarget: 'esp32s3' } })
   assert.equal(s3.s31FullReset, false)
+})
+
+test('an ESP32-S31 behind a USB-UART bridge is reset on the bridge pins like any bridged board', () => {
+  // The Waveshare 4.3C's USB connector is a CH343: the strapping pins put the
+  // chip in and out of the ROM downloader, so esptool's RTS reset boots the app.
+  const bridged = flashOptions({}, { idf: { version: { major: 6 } }, selection: { idfTarget: 'esp32s31', usbBridge: 'ch343' } })
+  assert.equal(bridged.after, 'hard-reset')
+  assert.equal(bridged.s31FullReset, false)
 })
 
 

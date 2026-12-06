@@ -12,7 +12,7 @@
 // ABI string Home was built with goes into the manifest, and Home refuses a
 // program whose string differs.
 import { spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -23,7 +23,8 @@ import { programEntryName, manifestVersion, readGeapp, writeGeapp } from '../gea
 import { signGeapp } from '../geapp-sign.mjs'
 import { defaultSigning, readIdentity, readJsonFile } from '../signing-identity.mjs'
 import { appSummary, appTargetConfig } from '../manifest.mjs'
-import { esp32BinaryDir, esp32BuildDir } from './build.mjs'
+import { buildEsp32Firmware, esp32BinaryDir, esp32BuildDir } from './build.mjs'
+import { rewriteObjectFile } from './riscv-pic.mjs'
 import { loadSdk, writeSdk } from './geapp-sdk.mjs'
 
 // Where a firmware without the APPS registry command (built before it) keeps
@@ -376,13 +377,20 @@ export function installGeappFile({ ctx, selection, env = ctx.env || process.env,
   return manifest
 }
 
+// The ESP-IDF components in Home's build, or null when it has no record.
+function homeComponentNames(homeBinaryDir) {
+  const file = path.join(homeBinaryDir, 'project_description.json')
+  if (!existsSync(file)) return null
+  return Object.keys(JSON.parse(readFileSync(file, 'utf8')).build_component_info || {})
+}
+
 // What a program builds against: a local Home build, or an SDK package
 // (gea app sdk) when `sdkFile` is given.
 function homeSource(ctx, selection, env, homeId, sdkFile) {
   if (sdkFile) {
     const loaded = loadSdk(sdkFile, esp32BuildDir(ctx, selection, '.geasdk', env))
     if (loaded.sdk.board !== selection.target) fail(`The SDK is for ${loaded.sdk.board}; this board is ${selection.target}.`, ExitCode.usage)
-    return { sdk: loaded.sdk, home: loaded.home, buildConfigFile: loaded.buildConfigFile, exportsFile: loaded.exportsFile, abiFile: loaded.abiFile }
+    return { sdk: loaded.sdk, home: loaded.home, buildConfigFile: loaded.buildConfigFile, exportsFile: loaded.exportsFile, abiFile: loaded.abiFile, sdkDir: loaded.dir, components: loaded.components }
   }
   const homeBinaryDir = esp32BinaryDir(esp32BuildDir(ctx, selection, homeId, env), env)
   return {
@@ -391,7 +399,8 @@ function homeSource(ctx, selection, env, homeId, sdkFile) {
     buildConfigFile: path.join(homeBinaryDir, 'gea-build-config.json'),
     exportsFile: path.join(homeBinaryDir, 'gea_embedded.elf.exports'),
     abiFile: path.join(homeBinaryDir, 'gea_embedded.elf.abi.json'),
-    homeBinaryDir
+    homeBinaryDir,
+    components: homeComponentNames(homeBinaryDir)
   }
 }
 
@@ -411,12 +420,258 @@ export function exportGeappSdk({ ctx, selection, env = ctx.env || process.env, h
     homeAbiText: readFileSync(source.abiFile, 'utf8'),
     compiler: source.home.compiler,
     flags,
+    components: source.components,
     roots: [['idf', idfComponents || ''], ['build', source.homeBinaryDir], ['geastack', path.join(ctx.cwd, 'node_modules', '@geastack')], ['targets', ctx.targetsRoot], ['core', ctx.corePackageDir]]
   })
   const file = path.resolve(ctx.cwd, out || `${source.sdk.board}-${source.sdk.abi}.geasdk`)
   writeFileSync(file, bytes)
   stdout(`[geapp] wrote ${path.relative(ctx.cwd, file)}: ABI ${source.sdk.abi}, ${files} headers, ${(bytes.length / 1048576).toFixed(1)} MB${unmapped ? ` (${unmapped} include roots outside the known trees)` : ''}`)
   return file
+}
+
+// A compile_commands.json "command": POSIX shell words.
+function splitCommand(command) {
+  const args = []
+  let current = ''
+  let any = false
+  let quote = ''
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]
+    if (quote === "'") {
+      if (c === "'") quote = ''
+      else current += c
+    } else if (quote === '"') {
+      if (c === '"') quote = ''
+      else if (c === '\\' && i + 1 < command.length && '"\\$`'.includes(command[i + 1])) current += command[++i]
+      else current += c
+    } else if (c === "'" || c === '"') {
+      quote = c
+      any = true
+    } else if (c === '\\' && i + 1 < command.length) {
+      current += command[++i]
+      any = true
+    } else if (/\s/.test(c)) {
+      if (any) args.push(current)
+      current = ''
+      any = false
+    } else {
+      current += c
+      any = true
+    }
+  }
+  if (any) args.push(current)
+  return args
+}
+
+// The ESP-IDF components an app brings (gea.targets.esp32.componentDirs) and
+// whatever they require that Home's firmware does not have -- esp-dl and its
+// model, say -- compiled into the program. They come from the app's own
+// ESP-IDF configuration for this board (configured here if needed), which
+// knows every source, define and include each component builds with; each
+// is compiled as that build would, against Home's sdkconfig and Home's
+// framework headers, position-independent. The app's own components are
+// linked whole (their code is what the program calls); the rest go into an
+// archive, so only what is used is linked. A prebuilt library in one of them
+// is taken apart and, on RISC-V, its absolute addressing rewritten
+// PC-relative (riscv-pic.mjs), since it was not built for a shared object.
+async function buildAppComponents({ ctx, selection, app, env, config, source, home, programBaseFlags, objectDir, log, stdout, stderr }) {
+  if (!config.componentDirs.length) return { objects: [], archives: [] }
+  if (!source.components) fail(`${app.id} brings ESP-IDF components (gea.targets.esp32.componentDirs), and this ${source.sdkDir ? 'SDK' : 'Home build'} does not record which components Home has; ${source.sdkDir ? 'export it again from its Home (gea app sdk)' : 'rebuild Home'}.`, ExitCode.usage)
+  log(`configuring ${app.id}'s ESP-IDF components for ${selection.target}`)
+  const prepared = await buildEsp32Firmware({ ctx, selection, app, env, configureOnly: true, stdout, stderr })
+  const appBinaryDir = prepared.binaryDir || prepared.buildDir
+  const appProject = readJson(path.join(appBinaryDir, 'project_description.json'), `${app.id}'s ESP-IDF project description`)
+  const appComponents = appProject.build_component_info || {}
+  const homeComponents = Object.fromEntries(source.components.map((name) => [name, true]))
+
+  // What the app's components require, transitively, that Home lacks.
+  const ownDirs = config.componentDirs.map((dir) => path.resolve(app.root, dir))
+  const isOwn = (name) => ownDirs.some((dir) => (appComponents[name]?.dir || '').startsWith(dir + path.sep))
+  const roots = [...config.componentRequires, ...Object.keys(appComponents).filter(isOwn)]
+  const wanted = new Set()
+  const queue = [...roots]
+  while (queue.length) {
+    const name = queue.shift()
+    if (wanted.has(name) || !appComponents[name] || homeComponents[name]) continue
+    wanted.add(name)
+    queue.push(...(appComponents[name].reqs || []), ...(appComponents[name].priv_reqs || []))
+  }
+  if (!wanted.size) return { objects: [], archives: [] }
+  log(`components: ${[...wanted].sort().join(', ')}`)
+
+  // Compile commands of those components.
+  const database = readJson(path.join(appBinaryDir, 'compile_commands.json'), `${app.id}'s compile database`)
+  const componentOf = (entry) => /(?:^|\/)esp-idf\/([^/]+)\/CMakeFiles\/__idf_\1\.dir\//.exec((entry.output || '').split(path.sep).join('/'))?.[1]
+  const entries = database.filter((entry) => wanted.has(componentOf(entry)))
+
+  // Sources the build writes (a model embedded as assembly) are made here.
+  const missing = entries.filter((entry) => !existsSync(entry.file)).map((entry) => path.relative(appBinaryDir, entry.file))
+  if (missing.length) {
+    log(`generating ${missing.length} build-time source(s)`)
+    await run('cmake', ['--build', appBinaryDir, '--target', ...missing], { cwd: appBinaryDir, env: prepared.childEnv || env, label: 'generating component sources' })
+  }
+
+  // Home's sdkconfig, Home's framework headers and Home's GEA_* settings in
+  // place of the app build's, so everything agrees with the firmware it runs on.
+  const homeConfig = home.flags.find((flag) => flag.startsWith('-I') && existsSync(path.join(flag.slice(2), 'sdkconfig.h')))
+  const appConfig = `-I${path.join(appBinaryDir, 'config')}`
+  if (!homeConfig) fail('Home\'s compile flags name no sdkconfig.h folder; cannot compile the app\'s components against Home\'s configuration.', ExitCode.missingDependency)
+  const geastackDir = (flags) => flags.map((flag) => /^-I(.*[/\\]node_modules[/\\]@geastack[/\\])/.exec(flag)?.[1]).find(Boolean)
+  const sdkGeastack = source.sdkDir ? path.join(source.sdkDir, 'files', 'geastack') + path.sep : ''
+  const homeGeastack = geastackDir(home.flags) || (sdkGeastack && existsSync(sdkGeastack) ? sdkGeastack : '')
+  const homeDefines = programBaseFlags.filter((flag) => flag.startsWith('-DGEA_'))
+  const xtensa = isXtensa(home.compiler)
+  // A header folder the app's build generated (mbedtls's configured
+  // headers, say) is taken from Home's build instead, where it has one.
+  const homeBuildRoot = source.homeBinaryDir || (source.sdkDir ? path.join(source.sdkDir, 'files', 'build') : '')
+  const fromHomeBuild = (dir) => {
+    if (!homeBuildRoot || !dir.startsWith(appBinaryDir + path.sep)) return dir
+    const mapped = path.join(homeBuildRoot, path.relative(appBinaryDir, dir))
+    return existsSync(mapped) ? mapped : dir
+  }
+  const compileArgs = (entry) => {
+    const words = splitCommand(entry.command)
+    // Response files (the toolchain's flags) are read in place.
+    const argv = [words[0], ...expandResponseFiles(words.slice(1))]
+    const out = []
+    const appGeastack = geastackDir(argv)
+    for (let i = 1; i < argv.length; i++) {
+      let arg = argv[i]
+      if (arg.startsWith('-I') && arg !== appConfig) arg = `-I${fromHomeBuild(arg.slice(2))}`
+      if (arg === '-o' || arg === '-c' || arg === '-MF' || arg === '-MT' || arg === '-MQ') { i++; continue }
+      if (arg === '-MD' || arg === '-MMD' || arg === entry.file || /^-Werror/.test(arg) || arg.startsWith('-DGEA_') || /^-f(no-)?pic$|^-f(no-)?PIC$/.test(arg)) continue
+      if (arg === appConfig) { if (homeConfig) out.push(homeConfig); continue }
+      // Framework headers come from Home's copy; a component's own headers
+      // (the board's managed_components sit under @geastack/targets too) stay.
+      if (appGeastack && homeGeastack && arg.startsWith(`-I${appGeastack}`) && !arg.includes(`${path.sep}managed_components${path.sep}`)) {
+        const mapped = `${homeGeastack}${arg.slice(2 + appGeastack.length)}`
+        if (existsSync(mapped)) { out.push(`-I${mapped}`); continue }
+      }
+      out.push(arg.startsWith('-march=') ? programArch([arg])[0] : arg)
+    }
+    const cxx = /\+\+(\.exe)?$/.test(argv[0])
+    return { compiler: argv[0], args: [...out, ...homeDefines, ...(cxx ? ['-Dthread_local=', '-femit-class-debug-always'] : []), '-w', '-fPIC', ...(xtensa ? [] : ['-mno-relax'])] }
+  }
+
+  const componentDir = path.join(objectDir, 'components')
+  mkdirSync(componentDir, { recursive: true })
+  const objects = []
+  const libraryObjects = []
+  const jobs = []
+  entries.forEach((entry, index) => {
+    const name = componentOf(entry)
+    const object = path.join(componentDir, `${name}-${String(index).padStart(4, '0')}-${path.basename(entry.file).replace(/\.[^.]+$/, '')}.o`)
+    ;(isOwn(name) ? objects : libraryObjects).push(object)
+    const { compiler, args } = compileArgs(entry)
+    const rsp = object.replace(/\.o$/, '.rsp')
+    const text = args.map((flag) => (/[\s"\\]/.test(flag) ? `"${flag.replace(/(["\\])/g, '\\$1')}"` : flag)).join('\n') + '\n'
+    const changed = !existsSync(rsp) || readFileSync(rsp, 'utf8') !== text
+    if (changed) writeFileSync(rsp, text)
+    const depfile = object.replace(/\.o$/, '.d')
+    if (!changed && objectFresh(object, depfile, [entry.file])) return
+    jobs.push(async () => {
+      log(`${path.basename(compiler).replace(/^.*-(g\+\+|gcc)$/, '$1') === 'gcc' ? 'cc ' : 'c++'} [${name}] ${path.basename(entry.file)}`)
+      await run(compiler, [`@${rsp}`, '-MD', '-MF', depfile, '-c', entry.file, '-o', object], { cwd: entry.directory || appBinaryDir, env, label: `compiling ${entry.file}` })
+    })
+  })
+  await compileAll(jobs, Math.max(2, Math.min(os.availableParallelism?.() || 4, 8)))
+
+  const ar = home.compiler.replace(/g\+\+(\.exe)?$/, 'ar$1')
+  const archives = []
+  if (libraryObjects.length) {
+    const archive = path.join(componentDir, 'libgeapp-components.a')
+    rmSync(archive, { force: true })
+    await run(ar, ['rcs', archive, ...libraryObjects], { env, label: 'archiving components' })
+    archives.push(archive)
+  }
+
+  // Prebuilt libraries on the app's link line from those components' folders.
+  const ninja = readFileSync(path.join(appBinaryDir, 'build.ninja'), 'utf8')
+  const dirs = [...wanted].map((name) => appComponents[name].dir).filter(Boolean)
+  const prebuilt = [...new Set(ninja.match(/(?:^|\s)(\/[^\s]+\.a)(?=\s|$)/gm)?.map((token) => token.trim()) || [])]
+    .filter((file) => existsSync(file) && dirs.some((dir) => file.startsWith(dir + path.sep)))
+  for (const library of prebuilt) {
+    const name = path.basename(library, '.a')
+    const dir = path.join(objectDir, 'prebuilt', name)
+    rmSync(dir, { recursive: true, force: true })
+    mkdirSync(dir, { recursive: true })
+    await run(ar, ['x', library], { cwd: dir, env, label: `unpacking ${name}` })
+    const members = readdirSync(dir).map((member) => path.join(dir, member))
+    if (!xtensa) {
+      for (const member of members) {
+        // A member that cannot be rewritten safely stays as it was: it only
+        // matters if the program links it, and then the link names it.
+        let result = null
+        try {
+          result = rewriteObjectFile(member)
+        } catch (error) {
+          stderr(`[geapp] ${name}: left as built: ${error.message}`)
+          continue
+        }
+        if (result) log(`${name}: ${path.basename(member)}: ${result.pairs} absolute address(es) made PC-relative${result.hidden.length ? `, ${result.hidden.length} reference(s) bound inside the program` : ''}`)
+      }
+    }
+    const archive = path.join(objectDir, 'prebuilt', `${name}-pic.a`)
+    rmSync(archive, { force: true })
+    await run(ar, ['rcs', archive, ...members], { env, label: `archiving ${name}` })
+    archives.push(archive)
+  }
+  return { objects, archives }
+}
+
+// A toolchain function the program calls that Home does not export -- Home
+// links only what its own code reaches, and the keep list leaves out library
+// members that call what the firmware lacks (libstdc++'s float to_chars needs
+// nl_langinfo for its long double path) -- is linked into the program from
+// the same library Home's would come from, made position-independent. Only a
+// member without writable data qualifies: anything with state (a buffer, a
+// lock, errno) must be Home's one copy, never a second one in the program.
+async function addToolchainMembers({ home, crtFlags, missing, toolchain, objectDir, env, log, stderr }) {
+  const archFlags = crtFlags.filter((flag) => /^-march=|^-mabi=/.test(flag))
+  const nm = home.compiler.replace(/g\+\+(\.exe)?$/, 'nm$1')
+  const readelf = readelfFor(home.compiler)
+  const ar = home.compiler.replace(/g\+\+(\.exe)?$/, 'ar$1')
+  const dir = path.dirname(toolchain.archive)
+  mkdirSync(dir, { recursive: true })
+  let added = 0
+  const wanted = new Set(missing)
+  for (const library of ['libstdc++.a', 'libsupc++.a', 'libm.a', 'libc.a', 'libgcc.a']) {
+    if (!wanted.size) break
+    const file = (spawnSync(home.compiler, [...archFlags, `-print-file-name=${library}`], { encoding: 'utf8' }).stdout || '').trim()
+    if (!file || !path.isAbsolute(file) || !existsSync(file)) continue
+    const defined = spawnSync(nm, ['-A', '-g', '--defined-only', file], { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout || ''
+    const members = new Map()
+    for (const line of defined.split('\n')) {
+      const match = /^[^:]+:([^:]+):[0-9a-f]*\s+([TDRB])\s+(\S+)$/.exec(line)
+      if (match && wanted.has(match[3]) && !members.has(match[3])) members.set(match[3], match[1])
+    }
+    for (const [name, member] of members) {
+      wanted.delete(name)
+      const key = `${path.basename(library, '.a')}-${member}`
+      if (toolchain.members.has(key)) continue
+      const target = path.join(dir, key)
+      const bytes = spawnSync(ar, ['p', file, member], { maxBuffer: 1 << 28 }).stdout
+      if (!bytes?.length) continue
+      writeFileSync(target, bytes)
+      const sections = spawnSync(readelf, ['-SW', target], { encoding: 'utf8' }).stdout || ''
+      const state = sections.split('\n').map((line) => /\]\s+(\.(?:s?data|s?bss|tdata|tbss)\S*)\s+\S+\s+[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)/.exec(line))
+        .filter((m) => m && Number.parseInt(m[2], 16) > 0 && !m[1].includes('DW.ref.'))
+      if (state.length) {
+        stderr(`[geapp] ${name} is in ${library}(${member}), which has its own state (${state.map((m) => m[1]).join(', ')}); it must come from Home.`)
+        rmSync(target, { force: true })
+        continue
+      }
+      if (!isXtensa(home.compiler)) rewriteObjectFile(target)
+      toolchain.members.set(key, target)
+      log(`${name}: linking ${library}(${member}) into the program; Home does not export it`)
+      added++
+    }
+  }
+  if (added) {
+    rmSync(toolchain.archive, { force: true })
+    await run(ar, ['rcs', toolchain.archive, ...toolchain.members.values()], { env, label: 'archiving toolchain members' })
+  }
+  return added
 }
 
 export async function buildGeapp({ ctx, selection, app, env = ctx.env || process.env, homeId = 'home', install = false, sdkFile = '', stdout = console.log, stderr = console.error }) {
@@ -511,22 +766,46 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
   jobs.push(() => run(home.compiler.replace(/g\+\+(\.exe)?$/, 'gcc$1'), [...crtFlags, '-fPIC', '-O2', '-c', path.join(crtDir, 'geapp_crtbegin.c'), '-o', crtBegin], { env, label: 'crtbegin' }))
   jobs.push(() => run(home.compiler.replace(/g\+\+(\.exe)?$/, 'gcc$1'), [...crtFlags, '-c', path.join(crtDir, 'geapp_crtend.S'), '-o', crtEnd], { env, label: 'crtend' }))
   await compileAll(jobs, Math.max(2, Math.min(os.availableParallelism?.() || 4, 8)))
+  const components = await buildAppComponents({ ctx, selection, app, env, config, source, home, programBaseFlags: flags, objectDir, log, stdout, stderr })
 
   // No libc, no libstdc++, no libgcc: every one of those comes from Home, so
   // the program shares Home's heap, its runtime's singletons and its unwinder.
   const so = path.join(packageDir, 'program.so')
-  log('linking program.so')
+  // Every import must be something Home exports.
+  const exportsList = source.exportsFile
+  if (!existsSync(exportsList)) fail(`Home has no export list (${exportsList}); rebuild Home.`, ExitCode.missingDependency)
+  const exported = new Set(readFileSync(exportsList, 'utf8').split('\n').map((line) => line.trim()).filter(Boolean))
+
   // No -specs: picolibc's specs bring its startup files, libraries and linker
   // script, all of which belong to Home.
   const linkFlags = crtFlags.filter((flag) => !flag.startsWith('-specs='))
-  await run(home.compiler, [
-    ...linkFlags, '-shared', '-nostdlib', '-fPIC',
-    '-Wl,--eh-frame-hdr', '-Wl,--hash-style=sysv', '-Wl,-z,noexecstack',
-    // Xtensa: code alone in the executable segment, so the loader can tell
-    // the addresses it must move to the instruction bus from data addresses.
-    ...(isXtensa(home.compiler) ? xtensaProgramLinkFlags(home.compiler, objectDir) : ['-Wl,--no-relax']),
-    '-o', so, crtBegin, ...objects, crtEnd
-  ], { env, label: 'link' })
+  const toolchain = { archive: path.join(objectDir, 'toolchain', 'libgeapp-toolchain.a'), members: new Map() }
+  let imports
+  let missing
+  for (let round = 0; ; round++) {
+    log(round ? `linking program.so again with ${toolchain.members.size} toolchain member(s)` : 'linking program.so')
+    const archives = [...components.archives, ...(toolchain.members.size ? [toolchain.archive] : [])]
+    await run(home.compiler, [
+      ...linkFlags, '-shared', '-nostdlib', '-fPIC',
+      '-Wl,--eh-frame-hdr', '-Wl,--hash-style=sysv', '-Wl,-z,noexecstack',
+      // Xtensa: code alone in the executable segment, so the loader can tell
+      // the addresses it must move to the instruction bus from data addresses.
+      ...(isXtensa(home.compiler) ? xtensaProgramLinkFlags(home.compiler, objectDir) : ['-Wl,--no-relax']),
+      // A toolchain member is linked whole; what of it the program does not
+      // reach (and what that would import) is dropped.
+      ...(toolchain.members.size ? ['-Wl,--gc-sections'] : []),
+      '-o', so, crtBegin, ...objects, ...components.objects,
+      // A component's symbols stay inside the program (--exclude-libs): Home
+      // never calls them, and a preemptible symbol would route its hand-written
+      // tail jumps (`j other_kernel`) through a PLT stub out of their reach.
+      ...(archives.length ? [`-Wl,--exclude-libs,${archives.map((file) => path.basename(file)).join(':')}`, '-Wl,--start-group', ...archives, '-Wl,--end-group'] : []),
+      crtEnd
+    ], { env, label: 'link' })
+    imports = programImports(readelf, so)
+    missing = [...imports].filter((name) => !exported.has(name) && !LOADER_PROVIDED.has(name)).sort()
+    if (!missing.length || round >= 4) break
+    if (!await addToolchainMembers({ home, crtFlags, missing, toolchain, objectDir, env, log, stderr })) break
+  }
 
   if (isXtensa(home.compiler)) {
     const headers = spawnSync(readelf, ['-lW', so], { encoding: 'utf8' }).stdout || ''
@@ -540,12 +819,6 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
   copyFileSync(so, path.join(objectDir, 'program.debug.so'))
   await run(home.compiler.replace(/g\+\+(\.exe)?$/, 'strip$1'), ['--strip-all', so], { env, label: 'strip' })
 
-  // Every import must be something Home exports.
-  const exportsList = source.exportsFile
-  if (!existsSync(exportsList)) fail(`Home has no export list (${exportsList}); rebuild Home.`, ExitCode.missingDependency)
-  const exported = new Set(readFileSync(exportsList, 'utf8').split('\n').map((line) => line.trim()).filter(Boolean))
-  const imports = programImports(readelf, so)
-  const missing = [...imports].filter((name) => !exported.has(name) && !LOADER_PROVIDED.has(name)).sort()
   if (missing.length) {
     stderr(`[geapp] ${app.id} imports ${missing.length} symbol(s) Home does not export:`)
     stderr(missing.slice(0, 40).map((name) => `  ${name}`).join('\n') + (missing.length > 40 ? `\n  ... ${missing.length - 40} more` : ''))

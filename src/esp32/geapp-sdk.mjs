@@ -107,7 +107,7 @@ function rewriteFlag(flag, roots) {
   return out
 }
 
-export function writeSdk({ sdk, buildConfig, exportsText, homeAbiText = '', compiler, flags, roots: namedRoots, extraFiles = [] }) {
+export function writeSdk({ sdk, buildConfig, exportsText, homeAbiText = '', compiler, flags, roots: namedRoots, extraFiles = [], components = null }) {
   const { dirs, files } = flagPaths(flags)
   const roots = completeRoots(namedRoots, dirs, [...files, ...extraFiles])
   const map = rootMapper(roots)
@@ -143,6 +143,9 @@ export function writeSdk({ sdk, buildConfig, exportsText, homeAbiText = '', comp
     // Home's type layouts and export signatures (dwarf-abi.mjs): a program
     // records the ones it was compiled against, and the device checks them.
     homeAbi: homeAbiText ? JSON.parse(homeAbiText) : null,
+    // The ESP-IDF components Home's firmware has: an app's own components
+    // bring whatever else they require into the program.
+    components,
     index: entries.map((entry) => ({ name: entry.name, size: entry.data.length }))
   }
   const header = Buffer.from(MAGIC + JSON.stringify(meta) + '\n')
@@ -197,7 +200,8 @@ export function loadSdk(file, cacheRoot) {
     home: { compiler: findCompiler(meta), flags, homeGenerated: '' },
     buildConfigFile: path.join(dir, 'gea-build-config.json'),
     exportsFile: path.join(dir, 'gea_embedded.elf.exports'),
-    abiFile: meta.homeAbi ? path.join(dir, 'gea_embedded.elf.abi.json') : ''
+    abiFile: meta.homeAbi ? path.join(dir, 'gea_embedded.elf.abi.json') : '',
+    components: Array.isArray(meta.components) ? meta.components : null
   }
 }
 

@@ -24,9 +24,17 @@ import { success, warn } from '../report.mjs'
 // peripheral; everything else keeps the pin reset.
 const usbSerialJtagChips = new Set(['esp32s3', 'esp32c3', 'esp32c5', 'esp32c6', 'esp32c61', 'esp32h2', 'esp32p4'])
 
+// An S31 flashed through its own USB port needs the S31_FLASH_AND_RESET
+// wrapper. One whose USB connector is a USB-UART bridge (usbBridge: a CH343 on
+// the Waveshare 4.3C) enters and leaves the ROM downloader on the strapping
+// pins like any bridged board, and esptool's RTS reset boots the app.
+function s31NativeUsb(selection) {
+  return esptoolChip(selection) === 'esp32s31' && !selection?.usbBridge
+}
+
 function postFlashReset(idf, selection) {
   // The S31 is reset by the S31_FLASH_AND_RESET wrapper instead.
-  if (esptoolChip(selection) === 'esp32s31') return 'no-reset'
+  if (s31NativeUsb(selection)) return 'no-reset'
   if (!usbSerialJtagChips.has(esptoolChip(selection))) return 'hard-reset'
   // Hyphenated: this branch only runs on esptool 5, where the underscore
   // spellings are deprecated.
@@ -39,7 +47,7 @@ export function flashOptions(env, { idf = null, selection = null, manualBoot = f
   return {
     before: manualBoot ? 'no-reset' : 'default-reset',
     after: noReset ? 'no-reset' : postFlashReset(idf, selection),
-    s31FullReset: !noReset && esptoolChip(selection) === 'esp32s31',
+    s31FullReset: !noReset && s31NativeUsb(selection),
     baud: flashBaud,
     retrySeconds: Number(env.GEA_ESP32_FLASH_RETRY_SECONDS ?? 300),
     manualBootGraceSeconds: Number(env.GEA_ESP32_MANUAL_BOOT_GRACE_SECONDS ?? 4)
