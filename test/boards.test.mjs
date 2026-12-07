@@ -450,9 +450,10 @@ test('the Waveshare ESP32-S31-Touch-LCD-4.3C composes on the esp32-s31 base: RGB
 
   assert.equal(target.extends, 'esp32-s31')
   assert.equal(target.mcu, 'esp32s31')
-  // Waveshare's timing: 26MHz, two framebuffers scanned straight from PSRAM.
+  // Waveshare's timing at 26MHz; three framebuffers scanned straight from PSRAM
+  // (always-swap drawing keeps one hidden while two alternate on the panel).
   assert.equal(target.chips.display.pclkHz, 26000000)
-  assert.equal(target.chips.display.scanFramebuffers, 2)
+  assert.equal(target.chips.display.scanFramebuffers, 3)
   assert.equal(target.chips.display.backlightActiveLow, true)
   // GPIO49-61 exist on the S31.
   assert.equal(target.storage.microSD.pins.power, 56)
