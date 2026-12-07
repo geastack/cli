@@ -147,6 +147,16 @@ test('custom targets compose from the chip catalog', (t) => {
   assert.match(cmake, /\$\{GEA_CHIPS\}\/displays\/co5300\/co5300\.cpp/)
   assert.match(cmake, /chip_bindings\/touch\/ft3168\.cpp/)
   assert.match(cmake, /GEA_EMBEDDED_DISPLAY_WIDTH=410/)
+  // Square corners are the default and say nothing.
+  assert.doesNotMatch(cmake, /GEA_EMBEDDED_DISPLAY_(ROUND|CORNER_RADIUS)/)
+  const withCorners = (value) => renderTargetCmake(
+    normalizeCustomTarget({ ...definition, chips: { ...definition.chips, display: { ...definition.chips.display, corners: value } } }, catalog),
+    '/project/.gea/build/manual-amoled/gea-custom-target'
+  )
+  assert.match(withCorners('round'), /GEA_EMBEDDED_DISPLAY_ROUND=1/)
+  assert.match(withCorners(70), /GEA_EMBEDDED_DISPLAY_CORNER_RADIUS=70/)
+  assert.doesNotMatch(withCorners('square'), /GEA_EMBEDDED_DISPLAY_(ROUND|CORNER_RADIUS)/)
+  assert.throws(() => withCorners('oval'), /chips\.display\.corners must be/)
 
   assert.throws(
     () => normalizeCustomTarget({ ...definition, chips: { ...definition.chips, display: { ...definition.chips.display, driver: 'unknown-panel' } } }, catalog),

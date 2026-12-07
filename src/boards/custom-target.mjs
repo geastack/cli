@@ -34,6 +34,16 @@ function integer(value, label, { min = 0, max = 48 } = {}) {
   return value
 }
 
+// The panel's outline: 'square' (the default), 'round' for a circular panel,
+// or the radius of its rounded corners in physical pixels. Apps that draw
+// near the edges (a status bar) keep clear of it.
+function corners(value, label) {
+  if (value === undefined || value === null || value === 'square' || value === 0) return 'square'
+  if (value === 'round') return 'round'
+  if (Number.isInteger(value) && value > 0 && value <= 2048) return value
+  throw new Error(`${label} must be 'square', 'round' or a corner radius in pixels.`)
+}
+
 function boolean(value, label, fallback) {
   if (value === undefined || value === null) return fallback
   if (typeof value === 'boolean') return value
@@ -423,6 +433,7 @@ export function normalizeCustomTarget(raw, catalog) {
         interface: 'rgb',
         width: integer(display.width, 'chips.display.width', { min: 1, max: 4096 }),
         height: integer(display.height, 'chips.display.height', { min: 1, max: 4096 }),
+        corners: corners(display.corners, 'chips.display.corners'),
         pclkHz: integer(display.pclkHz ?? 16000000, 'chips.display.pclkHz', { min: 1000000, max: 40000000 }),
         hsyncPulseWidth: integer(display.hsyncPulseWidth ?? 4, 'chips.display.hsyncPulseWidth', { min: 1, max: 1024 }),
         hsyncBackPorch: integer(display.hsyncBackPorch ?? 8, 'chips.display.hsyncBackPorch', { min: 0, max: 1024 }),
@@ -459,6 +470,7 @@ export function normalizeCustomTarget(raw, catalog) {
         interface: 'mipi-dsi',
         width: integer(display.width, 'chips.display.width', { min: 1, max: 4096 }),
         height: integer(display.height, 'chips.display.height', { min: 1, max: 4096 }),
+        corners: corners(display.corners, 'chips.display.corners'),
         pclkHz: integer(display.pclkHz, 'chips.display.pclkHz', { min: 1000000, max: 200000000 }),
         hsyncPulseWidth: integer(display.hsyncPulseWidth ?? 4, 'chips.display.hsyncPulseWidth', { min: 1, max: 1024 }),
         hsyncBackPorch: integer(display.hsyncBackPorch ?? 8, 'chips.display.hsyncBackPorch', { min: 0, max: 1024 }),
@@ -504,6 +516,7 @@ export function normalizeCustomTarget(raw, catalog) {
         pclkHz: display.pclkHz === undefined ? null : integer(display.pclkHz, 'chips.display.pclkHz', { min: 1000000, max: 80000000 }),
         width: integer(display.width, 'chips.display.width', { min: 1, max: 4096 }),
         height: integer(display.height, 'chips.display.height', { min: 1, max: 4096 }),
+        corners: corners(display.corners, 'chips.display.corners'),
         spiHost,
         nativeSources: display.nativeSources,
         bindingSources: display.bindingSources,
@@ -1011,7 +1024,10 @@ export function renderTargetCmake(target, includeDir, appDefines = new Set()) {
     // rgb_panel.cpp (the bounce-buffer refill is the S3's).
     display && display.interface === 'rgb' && ['esp32p4', 'esp32s31'].includes(target.mcu) ? boardDefine('GEA_EMBEDDED_DISPLAY_RGB_BOUNCE', 0) : '',
     // A MIPI-DSI panel runs on rgb_panel.cpp's direct-scanout path too.
-    display?.interface === 'mipi-dsi' ? boardDefine('GEA_EMBEDDED_DISPLAY_RGB_BOUNCE', 0) + boardDefine('GEA_EMBEDDED_DISPLAY_DSI', 1) : ''
+    display?.interface === 'mipi-dsi' ? boardDefine('GEA_EMBEDDED_DISPLAY_RGB_BOUNCE', 0) + boardDefine('GEA_EMBEDDED_DISPLAY_DSI', 1) : '',
+    // The panel's outline, for app code that keeps clear of its edges.
+    display?.corners === 'round' ? boardDefine('GEA_EMBEDDED_DISPLAY_ROUND', 1) : '',
+    Number.isInteger(display?.corners) ? boardDefine('GEA_EMBEDDED_DISPLAY_CORNER_RADIUS', display.corners) : ''
   ].join('')
   // The board's own identity and pixel order reach geatsc too: the base project
   // is another board's, and its defaults (name, viewport, byte-swapped RGB565)
