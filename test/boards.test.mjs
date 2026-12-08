@@ -450,9 +450,10 @@ test('the Waveshare ESP32-S31-Touch-LCD-4.3C composes on the esp32-s31 base: RGB
 
   assert.equal(target.extends, 'esp32-s31')
   assert.equal(target.mcu, 'esp32s31')
-  // Waveshare's timing: 26MHz, two framebuffers scanned straight from PSRAM.
+  // Waveshare's timing at 26MHz; three framebuffers scanned straight from PSRAM
+  // (always-swap drawing keeps one hidden while two alternate on the panel).
   assert.equal(target.chips.display.pclkHz, 26000000)
-  assert.equal(target.chips.display.scanFramebuffers, 2)
+  assert.equal(target.chips.display.scanFramebuffers, 3)
   assert.equal(target.chips.display.backlightActiveLow, true)
   // GPIO49-61 exist on the S31.
   assert.equal(target.storage.microSD.pins.power, 56)
@@ -652,4 +653,26 @@ test('a board with two USB ports lists both serials; the attached one is used', 
   const deferred = resolveBoardSelection({ boardName: 'p4', targets, config: twoPorts, needs: { usbPort: true }, deferUsbPort: true, usbSerialResolver: neverTouchHardware })
   assert.equal(deferred.port, '')
   assert.deepEqual(deferred.usbSerials, ['80:F1:B2:D0:6C:BF', '5AE6036666'])
+})
+
+test('the Waveshare ESP32-P4 knob drives its plain-ESP32 radio through esp-extconn and keeps time on a PCF85063', () => {
+  const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..')
+  const catalog = loadChipCatalogFromDir(path.join(repo, 'core/packages/chips'))
+  const definition = JSON.parse(readFileSync(path.join(repo, 'targets/targets/esp32-p4/waveshare/knob-touch-amoled-1.75.json'), 'utf8'))
+  const target = normalizeCustomTarget(definition, catalog)
+
+  assert.equal(target.wireless.stack, 'esp-extconn')
+  assert.equal(target.wireless.coprocessor, 'esp32')
+  assert.deepEqual(target.wireless.pins, { clk: 18, cmd: 19, d0: 14, d1: 15, d2: 16, d3: 17, enable: 54, boot: 6 })
+  assert.equal(target.chips.rtc.driver, 'pcf85063')
+
+  const header = renderBoardHeader(target)
+  assert.match(header, /#define GEA_BOARD_HAS_EXTCONN_WIRELESS 1/)
+  assert.match(header, /#define GEA_BOARD_HAS_HOSTED_WIRELESS 0/)
+  assert.match(header, /#define GEA_BOARD_HAS_RTC 1/)
+  assert.doesNotMatch(header, /HostedConfig/)
+
+  const cmake = renderTargetCmake(target, '/out')
+  assert.match(cmake, /set\(GEA_CUSTOM_TARGET_HAS_EXTCONN_WIRELESS 1\)/)
+  assert.match(cmake, /chip_bindings\/rtc\/pcf85063\.cpp/)
 })

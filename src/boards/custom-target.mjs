@@ -343,9 +343,35 @@ export function normalizeCustomTarget(raw, catalog) {
   const wirelessPins = wireless ? object(wireless.pins, 'wireless.pins') : null
   const wirelessConfig = wireless ? (() => {
     exact(wireless.transport ?? 'sdio', 'sdio', 'wireless.transport')
+    const stack = text(wireless.stack ?? 'esp-hosted', 'wireless.stack')
+    if (!['esp-hosted', 'esp-extconn'].includes(stack)) throw new Error("wireless.stack must be 'esp-hosted' or 'esp-extconn'.")
+    // esp-extconn: a plain ESP32 on SDIO that the host boots with Espressif's
+    // firmware image and drives with its own WiFi stack (ESP_HOST_WIFI). The
+    // host holds the coprocessor's enable line and its boot strap.
+    if (stack === 'esp-extconn') {
+      return {
+        stack,
+        coprocessor: text(wireless.coprocessor ?? 'esp32', 'wireless.coprocessor'),
+        transport: 'sdio',
+        slot: integer(wireless.slot ?? 1, 'wireless.slot', { min: 0, max: 1 }),
+        busWidth: 4,
+        enableActiveHigh: boolean(wireless.enableActiveHigh, 'wireless.enableActiveHigh', true),
+        pins: {
+          clk: pin(wirelessPins.clk, 'wireless.pins.clk'),
+          cmd: pin(wirelessPins.cmd, 'wireless.pins.cmd'),
+          d0: pin(wirelessPins.d0, 'wireless.pins.d0'),
+          d1: pin(wirelessPins.d1, 'wireless.pins.d1'),
+          d2: pin(wirelessPins.d2, 'wireless.pins.d2'),
+          d3: pin(wirelessPins.d3, 'wireless.pins.d3'),
+          enable: pin(wirelessPins.enable, 'wireless.pins.enable'),
+          boot: pin(wirelessPins.boot, 'wireless.pins.boot')
+        }
+      }
+    }
     const busWidth = integer(wireless.busWidth ?? 4, 'wireless.busWidth', { min: 1, max: 4 })
     if (![1, 4].includes(busWidth)) throw new Error('wireless.busWidth must be 1 or 4.')
     return {
+      stack,
       coprocessor: text(wireless.coprocessor ?? 'esp32c6', 'wireless.coprocessor'),
       transport: 'sdio',
       slot: integer(wireless.slot ?? 1, 'wireless.slot', { min: 0, max: 1 }),
@@ -838,7 +864,8 @@ ${includes}
 #define GEA_BOARD_HAS_EXPANDER ${expander ? 1 : 0}
 #define GEA_BOARD_HAS_RGB_CONTROLLER ${rgb?.controller ? 1 : 0}
 #define GEA_BOARD_HAS_CAMERA ${target.camera ? 1 : 0}
-#define GEA_BOARD_HAS_HOSTED_WIRELESS ${target.wireless ? 1 : 0}
+#define GEA_BOARD_HAS_HOSTED_WIRELESS ${target.wireless?.stack === 'esp-hosted' ? 1 : 0}
+#define GEA_BOARD_HAS_EXTCONN_WIRELESS ${target.wireless?.stack === 'esp-extconn' ? 1 : 0}
 #define GEA_BOARD_HAS_KNOB ${knob ? 1 : 0}
 #define GEA_BOARD_HAS_HAPTICS ${haptics ? 1 : 0}
 
@@ -917,7 +944,7 @@ inline constexpr Es8311AudioConfig audio{
 ${target.camera ? `
 // The MIPI-CSI camera's SCCB bus and reset: a GPIO, or a board-control line (-1 where neither).
 struct CameraConfig { const char *name; gpio_num_t sccbSda; gpio_num_t sccbScl; gpio_num_t reset; int expanderReset; int width; int height; int rotateCcw; };
-inline constexpr CameraConfig camera{ .name = "mipi-csi-${target.camera.sensor}", .sccbSda = ${gpio(target.camera.sccb.sda)}, .sccbScl = ${gpio(target.camera.sccb.scl)}, .reset = ${gpio(target.camera.reset.pin)}, .expanderReset = ${target.camera.reset.expander}, .width = ${target.camera.width}, .height = ${target.camera.height}, .rotateCcw = ${target.camera.rotation / 90} };` : ''}${target.wireless ? `
+inline constexpr CameraConfig camera{ .name = "mipi-csi-${target.camera.sensor}", .sccbSda = ${gpio(target.camera.sccb.sda)}, .sccbScl = ${gpio(target.camera.sccb.scl)}, .reset = ${gpio(target.camera.reset.pin)}, .expanderReset = ${target.camera.reset.expander}, .width = ${target.camera.width}, .height = ${target.camera.height}, .rotateCcw = ${target.camera.rotation / 90} };` : ''}${target.wireless?.stack === 'esp-hosted' ? `
 // The hosted WiFi/BLE coprocessor's SDIO bus (esp_hosted reads the same pins from sdkconfig).
 struct HostedConfig { gpio_num_t clk; gpio_num_t cmd; gpio_num_t d0; gpio_num_t d1; gpio_num_t d2; gpio_num_t d3; gpio_num_t reset; };
 inline constexpr HostedConfig hosted{ .clk = ${gpio(target.wireless.pins.clk)}, .cmd = ${gpio(target.wireless.pins.cmd)}, .d0 = ${gpio(target.wireless.pins.d0)}, .d1 = ${gpio(target.wireless.pins.d1)}, .d2 = ${gpio(target.wireless.pins.d2)}, .d3 = ${gpio(target.wireless.pins.d3)}, .reset = ${gpio(target.wireless.pins.reset)} };` : ''}
@@ -1049,7 +1076,8 @@ set(GEA_CUSTOM_TARGET_HAS_MICROSD ${target.storage.microSD ? 1 : 0})
 set(GEA_CUSTOM_TARGET_AUDIO_DRIVER "${audio ? audio.driver : ''}")
 set(GEA_CUSTOM_TARGET_HAS_CAMERA ${target.camera ? 1 : 0})
 set(GEA_CUSTOM_TARGET_CAMERA_SENSOR "${target.camera ? target.camera.sensor : ''}")
-set(GEA_CUSTOM_TARGET_HAS_HOSTED_WIRELESS ${target.wireless ? 1 : 0})
+set(GEA_CUSTOM_TARGET_HAS_HOSTED_WIRELESS ${target.wireless?.stack === 'esp-hosted' ? 1 : 0})
+set(GEA_CUSTOM_TARGET_HAS_EXTCONN_WIRELESS ${target.wireless?.stack === 'esp-extconn' ? 1 : 0})
 set(GEA_CUSTOM_TARGET_AUDIO_SOURCES
 ${audio?.kind === 'i2s-amplifier' ? sourcesFor(audio).join('\n') : ''}
 )

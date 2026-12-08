@@ -277,7 +277,29 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
 
   // A P4's hosted WiFi/BLE coprocessor: esp_hosted takes its SDIO bus and the
   // coprocessor's reset line from these, so they are the board's wiring.
-  if (boardWireless) {
+  if (boardWireless?.stack === 'esp-extconn') {
+    // The host runs the WiFi stack itself (the esp32_host libraries) and
+    // esp-extconn moves frames to the coprocessor; esp_wifi_remote and
+    // esp_hosted step aside. Host WiFi is an experimental IDF feature.
+    board('CONFIG_IDF_EXPERIMENTAL_FEATURES', 'y')
+    board('CONFIG_ESP_HOST_WIFI_ENABLED', 'y')
+    board('CONFIG_ESP_WIFI_CONTROLLER_TARGET', `"${boardWireless.coprocessor}"`)
+    unset('CONFIG_ESP_WIFI_REMOTE_ENABLED')
+    unset('CONFIG_ESP_HOSTED_ENABLED')
+    board('CONFIG_ESP_EXT_CONN_ENABLE', 'y')
+    board('CONFIG_ESP_EXT_CONN_WIFI_ENABLE', 'y')
+    unset('CONFIG_ESP_EXT_CONN_BT_ENABLE')
+    board('CONFIG_ESP_EXT_CONN_VIA_SDIO', 'y')
+    board('CONFIG_ESP_EXT_CONN_SLAVE_ENABLE_PIN', String(boardWireless.pins.enable))
+    board('CONFIG_ESP_EXT_CONN_SLAVE_ENABLE_LVL', boardWireless.enableActiveHigh ? '1' : '0')
+    board('CONFIG_ESP_EXT_CONN_SLAVE_BOOT_PIN', String(boardWireless.pins.boot))
+    board('CONFIG_ESP_EXT_CONN_SDIO_SLOT', String(boardWireless.slot))
+    for (const key of ['clk', 'cmd', 'd0', 'd1', 'd2', 'd3']) {
+      board(`CONFIG_ESP_EXT_CONN_SDIO_${key.toUpperCase()}_PIN`, String(boardWireless.pins[key]))
+    }
+    // Waveshare's figure: the receive task overflows the 3 KB default.
+    board('CONFIG_ESP_EXT_CONN_RECV_TASK_STACK', '4096')
+  } else if (boardWireless) {
     for (const slot of [0, 1]) if (slot !== boardWireless.slot) unset(`CONFIG_ESP_HOSTED_SDIO_SLOT_${slot}`)
     board(`CONFIG_ESP_HOSTED_SDIO_SLOT_${boardWireless.slot}`, 'y')
     if (boardWireless.busWidth === 4) {

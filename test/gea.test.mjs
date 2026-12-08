@@ -224,10 +224,13 @@ test('build configures and builds the app in its own ESP-IDF build directory', a
     '-DIDF_TARGET=esp32s3', `-DGEA_BUILD_CONFIG_FILE=${cmakePath(binaryDir)}/gea-build-config.cmake`, `-DGEA_BUILD_CONFIG_JSON=${cmakePath(binaryDir)}/gea-build-config.json`
   ])
   // A board without buttons clears the variable, so a reconfigure drops a header an earlier board generated.
-  // RTC=0: the fixture analyzer reports `audio;fetch`, and WebRTC links only for the analyzed `rtc` binding.
+  // RTC=0 and WEBSOCKET=0: the fixture analyzer reports `audio;fetch`; WebRTC and the WebSocket client link
+  // only for an analyzed `rtc` / `websocket` binding, and a disabled WebSocket also reaches the C++ as a define.
   const configureTail = formatCommand([
     '-DGEA_BOARD_BUTTONS_DIR=', '-DGEA_EMBEDDED_APP=watch', `-DGEA_EMBEDDED_APP_META=${cmakePath(fixture.appDir)};index.tsx;gea`,
+    '-DGEA_EMBEDDED_APP_DEFINES=GEA_EMBEDDED_WEBSOCKET_DISABLED=1',
     '-DGEA_EMBEDDED_CAPABILITY_NETWORK=1', '-DGEA_EMBEDDED_CAPABILITY_BLE=0', '-DGEA_EMBEDDED_CAPABILITY_AUDIO=1',
+    '-DGEA_EMBEDDED_CAPABILITY_WEBSOCKET=0',
     '-DGEA_EMBEDDED_CAPABILITY_CAMERA=0', '-DGEA_EMBEDDED_CAPABILITY_RTC=0', '-DGEA_EMBEDDED_CAPABILITY_H264=1', 'reconfigure'
   ])
   assert.match(dry.out, new RegExp(`^${escapeRegex(configureHead)} -DGEA_BUILD_CONFIG_HASH=[a-f0-9]{64} ${escapeRegex(configureTail)}$`, 'm'))
