@@ -24,6 +24,7 @@ import { signGeapp } from '../geapp-sign.mjs'
 import { defaultSigning, readIdentity, readJsonFile } from '../signing-identity.mjs'
 import { appSummary, appTargetConfig } from '../manifest.mjs'
 import { buildEsp32Firmware, esp32BinaryDir, esp32BuildDir } from './build.mjs'
+import { resolveAppCapabilities } from './capabilities.mjs'
 import { rewriteObjectFile } from './riscv-pic.mjs'
 import { loadSdk, writeSdk } from './geapp-sdk.mjs'
 
@@ -137,7 +138,10 @@ function xtensaProgramLinkFlags(compiler, objectDir) {
   return ['-Wl,-z,separate-code', '-Wl,-z,max-page-size=128', '-Wl,-z,common-page-size=128', `-Wl,-T,${script}`]
 }
 
-function programFlags(home, { homeId, homeRoot, generatedDir, includeDirs }) {
+// The spec file that keeps a program's thread_local initial-exec (programFlags).
+const geappTlsSpecs = (ctx) => path.join(ctx.targetsRoot, 'targets', 'esp32', 'geapp', 'geapp_tls.specs')
+
+function programFlags(home, { homeId, homeRoot, generatedDir, includeDirs, tlsSpecs }) {
   const homeNative = homeRoot ? path.join(homeRoot, 'native') : ''
   const out = []
   for (const flag of programArch(home.flags)) {
@@ -151,11 +155,13 @@ function programFlags(home, { homeId, homeRoot, generatedDir, includeDirs }) {
     out.push(flag)
   }
   // Generated code: warnings are geatsc's to fix, not a reason to fail the program.
-  // A loaded program has no TLS block: the task's thread pointer addresses
-  // Home's, and this toolchain only emits local-exec TLS (offsets fixed at
-  // Home's link). A program runs on the runtime loop's thread, so its
-  // thread_local scratch (the regex matcher's buffer) is an ordinary static.
-  out.push('-Dthread_local=')
+  // thread_local stays thread-local: a program's Worker runs on its own task,
+  // and the runtime's per-thread state (the active realm, the allocation
+  // pools) must be that task's. Initial-exec reads each variable's offset
+  // from the GOT, where the loader writes Home's offset for a variable Home
+  // also has and a place in Home's program TLS area for the program's own.
+  // picolibc.specs would force local-exec, which a shared object cannot use.
+  out.push(`-specs=${tlsSpecs}`)
   // The ABI record (dwarf-abi.mjs) needs the layout of every Home class the
   // program uses. GCC describes a class with virtual functions only where its
   // vtable is emitted -- in Home, never in the program -- so without this a
@@ -214,6 +220,18 @@ function readelfFor(compiler) {
 // The names a program binds from Home: undefined, non-weak dynamic symbols.
 // The bytes a program needs once loaded: the end of its highest PT_LOAD
 // segment (code, data and zeroed data), as the loader allocates it.
+// The program's PT_TLS segment from readelf -lW (null when it has none): its
+// thread-local variables, which the loader places in an area of every task's
+// TLS block (geapp_loader.cpp, "Thread-local storage").
+export const PROGRAM_TLS_BYTES = 64
+export function programThreadLocals(readelfProgramHeaders) {
+  for (const line of readelfProgramHeaders.split('\n')) {
+    const m = line.trim().match(/^TLS\s+0x[0-9a-f]+\s+0x[0-9a-f]+\s+0x[0-9a-f]+\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+\S+\s+(0x[0-9a-f]+)/i)
+    if (m) return { filesz: Number(m[1]), memsz: Number(m[2]), align: Number(m[3]) }
+  }
+  return null
+}
+
 export function programImageBytes(readelfProgramHeaders) {
   let span = 0
   for (const line of readelfProgramHeaders.split('\n')) {
@@ -248,7 +266,7 @@ function programImports(readelf, so) {
 }
 
 // The names the loader binds specially, never through the export table.
-const LOADER_PROVIDED = new Set(['__cxa_atexit'])
+const LOADER_PROVIDED = new Set(['__cxa_atexit', '__cxa_thread_atexit'])
 
 function chooseIcon(app) {
   const icons = app.icons || {}
@@ -409,8 +427,8 @@ export function exportGeappSdk({ ctx, selection, env = ctx.env || process.env, h
   if (selection.adapter !== 'esp32-idf') fail('gea app sdk exports ESP32 Home SDKs only.', ExitCode.usage)
   const source = homeSource(ctx, selection, env, homeId, '')
   const exportsText = existsSync(source.exportsFile) ? readFileSync(source.exportsFile, 'utf8') : fail(`Home has no export list (${source.exportsFile}); rebuild Home.`, ExitCode.missingDependency)
-  const flags = programFlags(source.home, { homeId, homeRoot: source.sdk.homeRoot, generatedDir: '', includeDirs: [] })
-    .filter((flag) => flag !== '-I' && !['-Dthread_local=', '-femit-class-debug-always', '-Wno-error', '-w', '-fPIC', '-mno-relax'].includes(flag))
+  const flags = programFlags(source.home, { homeId, homeRoot: source.sdk.homeRoot, generatedDir: '', includeDirs: [], tlsSpecs: geappTlsSpecs(ctx) })
+    .filter((flag) => flag !== '-I' && !flag.endsWith('geapp_tls.specs') && !['-femit-class-debug-always', '-Wno-error', '-w', '-fPIC', '-mno-relax'].includes(flag))
   const idfComponents = flags.map((flag) => /^-I(.*[/\\]esp-idf[^/\\]*)[/\\]components[/\\]/.exec(flag)?.[1]).find(Boolean)
   if (!existsSync(source.abiFile)) fail(`Home has no ABI tables (${source.abiFile}); rebuild Home.`, ExitCode.missingDependency)
   const { bytes, files, unmapped } = writeSdk({
@@ -550,7 +568,7 @@ async function buildAppComponents({ ctx, selection, app, env, config, source, ho
       out.push(arg.startsWith('-march=') ? programArch([arg])[0] : arg)
     }
     const cxx = /\+\+(\.exe)?$/.test(argv[0])
-    return { compiler: argv[0], args: [...out, ...homeDefines, ...(cxx ? ['-Dthread_local=', '-femit-class-debug-always'] : []), '-w', '-fPIC', ...(xtensa ? [] : ['-mno-relax'])] }
+    return { compiler: argv[0], args: [...out, ...homeDefines, `-specs=${geappTlsSpecs(ctx)}`, ...(cxx ? ['-femit-class-debug-always'] : []), '-w', '-fPIC', ...(xtensa ? [] : ['-mno-relax'])] }
   }
 
   const componentDir = path.join(objectDir, 'components')
@@ -730,6 +748,12 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
   log(`compiling ${app.id} to C++ against Home ${sdk.home} (ABI ${sdk.abi})`)
   await run(process.execPath, emitArgs, { cwd: app.root, env: { ...env, GEA_BUILD_CONFIG_JSON: source.buildConfigFile }, label: 'geatsc' })
 
+  // A program compiles against Home's runtime: a Worker in a Home built
+  // without realms throws on the device and resets it. Refuse here instead.
+  if (resolveAppCapabilities(ctx, app, { env }).features.includes('worker-realms') && !home.flags.includes('-DGEA_RUNTIME_REALMS=1')) {
+    fail(`${app.id} starts a Worker, but Home ${sdk.home} was built without worker realms. Set "workers": true in Home's gea.targets.esp32.geapp, rebuild and flash Home, then build ${app.id} again.`, ExitCode.buildFailed)
+  }
+
   const sourceList = path.join(generatedDir, 'geatsc-sources.txt')
   const generated = readFileSync(sourceList, 'utf8').split('\n').map((line) => line.trim()).filter(Boolean)
   const nativeSources = summary.nativeSourcePaths
@@ -740,7 +764,7 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
     ...nativeSources
   ].filter((source) => existsSync(source))
   const includeDirs = [...new Set(nativeSources.map((source) => path.dirname(source)))]
-  const flags = programFlags(home, { homeId, homeRoot: sdk.homeRoot, generatedDir, includeDirs })
+  const flags = programFlags(home, { homeId, homeRoot: sdk.homeRoot, generatedDir, includeDirs, tlsSpecs: geappTlsSpecs(ctx) })
   const flagsFile = path.join(objectDir, 'cxxflags.rsp')
   const flagsText = flags.map((flag) => (/[\s"\\]/.test(flag) ? `"${flag.replace(/(["\\])/g, '\\$1')}"` : flag)).join('\n') + '\n'
   const flagsChanged = !existsSync(flagsFile) || readFileSync(flagsFile, 'utf8') !== flagsText
@@ -846,7 +870,14 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
   const abiEntryName = dwarfAbi.abiEntryName(targetKey)
   mkdirSync(path.join(packageDir, path.dirname(abiEntryName)), { recursive: true })
   writeFileSync(path.join(packageDir, abiEntryName), abiRecord.entry)
-  const imageBytes = programImageBytes(spawnSync(readelf, ['-lW', so], { encoding: 'utf8' }).stdout || '')
+  const programHeaders = spawnSync(readelf, ['-lW', so], { encoding: 'utf8' }).stdout || ''
+  const threadLocals = programThreadLocals(programHeaders)
+  if (threadLocals && (threadLocals.filesz || threadLocals.memsz > PROGRAM_TLS_BYTES || threadLocals.align > 16)) {
+    fail(threadLocals.filesz
+      ? `${app.id} has thread_local variables with initial values (${threadLocals.filesz} bytes); a program's start zero in every task. Initialize them on first use instead.`
+      : `${app.id} needs ${threadLocals.memsz} bytes of thread-local storage aligned to ${threadLocals.align}; programs get ${PROGRAM_TLS_BYTES} aligned to 16 (readelf -sW ${path.join(objectDir, 'program.debug.so')} lists them as TLS).`, ExitCode.buildFailed)
+  }
+  const imageBytes = programImageBytes(programHeaders)
   if (!imageBytes) fail(`${app.id}: the linked program has no loadable segment (${so}).`, ExitCode.buildFailed)
   const manifest = {
     id: app.id,
