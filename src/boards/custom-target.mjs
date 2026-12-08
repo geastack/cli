@@ -216,7 +216,9 @@ export function normalizeCustomTarget(raw, catalog) {
   if (display && !supportedDisplayInterfaces.includes(displayInterface)) throw new Error(`chips.display.interface '${displayInterface}' is not supported by the ${base} base. Supported values: ${supportedDisplayInterfaces.join(', ')}.`)
   if (display && displayInterface === 'qspi' && !['spi2', 'spi3'].includes(spiHost)) throw new Error("chips.display.spiHost must be 'spi2' or 'spi3'.")
   const expanderOutputs = expander ? (absent(expander.outputs) ? {} : object(expander.outputs, 'chips.expander.outputs')) : null
-  const expanderMaxPin = ['tca9554', 'pca9557', 'elecrow_board_control'].includes(expander?.driver) ? 7 : expander?.driver === 'ch422g' ? 11 : 15
+  const expanderMaxPin = ['tca9554', 'pca9557', 'elecrow_board_control'].includes(expander?.driver) ? 7 : expander?.driver === 'ch422g' ? 11 : expander?.driver === 'm5ioe1' ? 13 : 15
+  // Most expanders are 8 lines wide; the M5IOE1 has 14, so its masks are 14 bits.
+  const expanderMaskMax = expander?.driver === 'm5ioe1' ? 0x3fff : 255
   const expanderPin = (value, label) => (absent(value) ? -1 : integer(value, label, { min: 0, max: expanderMaxPin }))
   const audioExpanderLines = audio && !audioHasCodec && !absent(audio.expander) ? object(audio.expander, 'chips.audio.expander') : {}
   if (Object.keys(audioExpanderLines).length > 0 && !expander) throw new Error('chips.audio.expander names expander lines, but the board has no chips.expander.')
@@ -517,6 +519,14 @@ export function normalizeCustomTarget(raw, catalog) {
         })(),
         resetActiveHigh: boolean(display.resetActiveHigh, 'chips.display.resetActiveHigh', false),
         scanFramebuffers: integer(display.scanFramebuffers ?? 3, 'chips.display.scanFramebuffers', { min: 1, max: 3 }),
+        // Some controllers (the ST7102) take their init table only once the
+        // DPI video stream is running; the default sends it in command mode,
+        // before the stream starts.
+        commandsInVideoMode: boolean(display.commandsInVideoMode, 'chips.display.commandsInVideoMode', false),
+        // A panel whose gate scan can only run bottom-up (the ST7102 needs
+        // MADCTL bit 0 set) shows rows mirrored; the framebuffer then stores
+        // them flipped (GEA_EMBEDDED_DISPLAY_FLIP_ROWS) so the picture is upright.
+        flipRows: boolean(display.flipRows, 'chips.display.flipRows', false),
         initCommands: (() => {
           // A DSI controller wakes up asleep with its display off: at least
           // sleep-out (0x11) and display-on (0x29) are always needed.
@@ -525,7 +535,7 @@ export function normalizeCustomTarget(raw, catalog) {
           return commands.map((entry, index) => {
             object(entry, `chips.display.initCommands[${index}]`)
             const data = entry.data ?? []
-            if (!Array.isArray(data) || data.length > 32) throw new Error(`chips.display.initCommands[${index}].data must hold at most 32 bytes.`)
+            if (!Array.isArray(data) || data.length > 64) throw new Error(`chips.display.initCommands[${index}].data must hold at most 64 bytes.`)
             return { command: byte(entry.command, `chips.display.initCommands[${index}].command`), data: data.map(value => byte(value, `chips.display.initCommands[${index}].data`)), delayMs: integer(entry.delayMs ?? 0, `chips.display.initCommands[${index}].delayMs`, { min: 0, max: 1000 }) }
           })
         })(),
@@ -582,8 +592,8 @@ export function normalizeCustomTarget(raw, catalog) {
         bindingSources: expander.bindingSources,
         requires: expander.requires,
         address: integer(expander.address ?? 32, 'chips.expander.address', { min: 8, max: 119 }),
-        initialDirections: byte(expander.initialDirections ?? 255, 'chips.expander.initialDirections'),
-        initialOutputs: integer(expander.initialOutputs ?? 255, 'chips.expander.initialOutputs', { min: 0, max: 255 }),
+        initialDirections: integer(expander.initialDirections ?? expanderMaskMax, 'chips.expander.initialDirections', { min: 0, max: expanderMaskMax }),
+        initialOutputs: integer(expander.initialOutputs ?? 255, 'chips.expander.initialOutputs', { min: 0, max: expanderMaskMax }),
         outputs: {
           powerAmplifier: expanderPin(expanderOutputs.powerAmplifier, 'chips.expander.outputs.powerAmplifier'),
           backlight: expanderPin(expanderOutputs.backlight, 'chips.expander.outputs.backlight'),
@@ -885,11 +895,12 @@ ${qspi ? 'struct Co5300DisplayConfig { spi_host_device_t spiHost; gpio_num_t cs;
 // [11..15] red (RGB565 lane order). backlight is a PWM-capable GPIO, or
 // GPIO_NUM_NC when the expander drives it.
 struct RgbPanelDisplayConfig { gpio_num_t de; gpio_num_t hsync; gpio_num_t vsync; gpio_num_t pclk; gpio_num_t disp; gpio_num_t backlight; gpio_num_t data[16]; int pclkHz; int hsyncPulseWidth; int hsyncBackPorch; int hsyncFrontPorch; int vsyncPulseWidth; int vsyncBackPorch; int vsyncFrontPorch; bool pclkActiveNeg; int scanFramebuffers; bool backlightActiveLow; int bounceRows; };` : ''}${dsi ? `// A MIPI-DSI panel in video mode: the DPI bridge scans the framebuffers with
-// these timings (pclkHz is the DPI clock). It has no backlight line; the
-// controller sets its brightness. phyLdoChannel is -1 when the board powers
+// these timings (pclkHz is the DPI clock). Brightness is the controller's DCS
+// 0x51 unless the I/O expander carries a backlight line (an LCD's PWM
+// backlight, as on the M5Stack CoreP4X). phyLdoChannel is -1 when the board powers
 // the DSI PHY itself.
-struct DsiPanelDisplayConfig { gpio_num_t reset; bool resetActiveHigh; gpio_num_t backlight; bool backlightActiveLow; int pclkHz; int hsyncPulseWidth; int hsyncBackPorch; int hsyncFrontPorch; int vsyncPulseWidth; int vsyncBackPorch; int vsyncFrontPorch; int scanFramebuffers; int bounceRows; int lanes; int laneBitRateMbps; int phyLdoChannel; int phyLdoMv; };
-struct DsiPanelCommand { unsigned char command; unsigned char data[32]; int length; int delayMs; };` : ''}${touch ? '\nstruct Ft3168TouchConfig { gpio_num_t reset; gpio_num_t interrupt; bool swapXy; bool mirrorX; bool mirrorY; };' : ''}${knob ? '\n// A knob whose detents pull one of two switches low, one per direction.\nstruct DetentKnobConfig { gpio_num_t clockwise; gpio_num_t counterClockwise; int settleUs; };' : ''}${haptics ? '\n// A vibration motor on a DRV8837 H-bridge: IN1 high drives it, both high brakes it.\nstruct HapticsConfig { gpio_num_t in1; gpio_num_t in2; int maxOnMs; bool systimerGuard; };' : ''}${expander ? '\n// Expander pin numbers (0-based, the chip\'s own), -1 where a line is not routed through it.\nstruct IoExpanderConfig { int initialOutputs; int backlight; int touchReset; int displayReset; int address; int initialDirections; int powerAmplifier; };' : ''}${audio?.kind === 'codec' ? '\nstruct Es8311AudioConfig { int i2sPort; gpio_num_t mclk; gpio_num_t bclk; gpio_num_t ws; gpio_num_t dout; gpio_num_t din; gpio_num_t powerAmplifier; int es7210Address; };' : ''}${audio?.kind === 'i2s-amplifier' ? '\n// An I2S amplifier and an optional separate I2S microphone; expander lines are -1 when not routed through it.\nstruct I2sAmplifierAudioConfig { gpio_num_t bclk; gpio_num_t ws; gpio_num_t dout; gpio_num_t micBclk; gpio_num_t micWs; gpio_num_t micDin; int expanderShutdown; int expanderMute; int micFormat; };\n// micFormat: 0 standard I2S, 1 PDM, 2 decided at boot by the board controller.' : ''}
+struct DsiPanelDisplayConfig { gpio_num_t reset; bool resetActiveHigh; gpio_num_t backlight; bool backlightActiveLow; int pclkHz; int hsyncPulseWidth; int hsyncBackPorch; int hsyncFrontPorch; int vsyncPulseWidth; int vsyncBackPorch; int vsyncFrontPorch; int scanFramebuffers; int bounceRows; int lanes; int laneBitRateMbps; int phyLdoChannel; int phyLdoMv; bool commandsInVideoMode; };
+struct DsiPanelCommand { unsigned char command; unsigned char data[64]; int length; int delayMs; };` : ''}${touch ? '\nstruct Ft3168TouchConfig { gpio_num_t reset; gpio_num_t interrupt; bool swapXy; bool mirrorX; bool mirrorY; };' : ''}${knob ? '\n// A knob whose detents pull one of two switches low, one per direction.\nstruct DetentKnobConfig { gpio_num_t clockwise; gpio_num_t counterClockwise; int settleUs; };' : ''}${haptics ? '\n// A vibration motor on a DRV8837 H-bridge: IN1 high drives it, both high brakes it.\nstruct HapticsConfig { gpio_num_t in1; gpio_num_t in2; int maxOnMs; bool systimerGuard; };' : ''}${expander ? '\n// Expander pin numbers (0-based, the chip\'s own), -1 where a line is not routed through it.\nstruct IoExpanderConfig { int initialOutputs; int backlight; int touchReset; int displayReset; int address; int initialDirections; int powerAmplifier; };' : ''}${audio?.kind === 'codec' ? '\nstruct Es8311AudioConfig { int i2sPort; gpio_num_t mclk; gpio_num_t bclk; gpio_num_t ws; gpio_num_t dout; gpio_num_t din; gpio_num_t powerAmplifier; int es7210Address; };' : ''}${audio?.kind === 'i2s-amplifier' ? '\n// An I2S amplifier and an optional separate I2S microphone; expander lines are -1 when not routed through it.\nstruct I2sAmplifierAudioConfig { gpio_num_t bclk; gpio_num_t ws; gpio_num_t dout; gpio_num_t micBclk; gpio_num_t micWs; gpio_num_t micDin; int expanderShutdown; int expanderMute; int micFormat; };\n// micFormat: 0 standard I2S, 1 PDM, 2 decided at boot by the board controller.' : ''}
 
 inline constexpr I2cBusConfig i2c{ .sda = ${gpio(i2c.sda)}, .scl = ${gpio(i2c.scl)} };
 inline constexpr SdMmcConfig storage{ .clk = ${gpio(sdPins.clk)}, .cmd = ${gpio(sdPins.cmd)}, .data0 = ${gpio(sdPins.data0)}, .power = ${gpio(sdPins.power ?? -1)}, .powerActiveLevel = ${sdPins.powerActiveLevel === 0 ? 0 : 1} };${target.storage.microSD?.interface === 'spi' ? `
@@ -921,7 +932,8 @@ ${rgb ? `inline constexpr RgbPanelDisplayConfig display{
   .vsyncPulseWidth = ${dsi.vsyncPulseWidth}, .vsyncBackPorch = ${dsi.vsyncBackPorch}, .vsyncFrontPorch = ${dsi.vsyncFrontPorch},
   .scanFramebuffers = ${dsi.scanFramebuffers}, .bounceRows = 0,
   .lanes = ${dsi.lanes}, .laneBitRateMbps = ${dsi.laneBitRateMbps},
-  .phyLdoChannel = ${dsi.phyLdo.channel}, .phyLdoMv = ${dsi.phyLdo.voltageMv}
+  .phyLdoChannel = ${dsi.phyLdo.channel}, .phyLdoMv = ${dsi.phyLdo.voltageMv},
+  .commandsInVideoMode = ${dsi.commandsInVideoMode ? 'true' : 'false'}
 };
 inline constexpr DsiPanelCommand dsiInitCommands[] = {
 ${dsi.initCommands.map(command => `  { ${command.command}, { ${command.data.join(', ')} }, ${command.data.length}, ${command.delayMs} },`).join('\n')}
@@ -1052,6 +1064,7 @@ export function renderTargetCmake(target, includeDir, appDefines = new Set()) {
     display && display.interface === 'rgb' && ['esp32p4', 'esp32s31'].includes(target.mcu) ? boardDefine('GEA_EMBEDDED_DISPLAY_RGB_BOUNCE', 0) : '',
     // A MIPI-DSI panel runs on rgb_panel.cpp's direct-scanout path too.
     display?.interface === 'mipi-dsi' ? boardDefine('GEA_EMBEDDED_DISPLAY_RGB_BOUNCE', 0) + boardDefine('GEA_EMBEDDED_DISPLAY_DSI', 1) : '',
+    display?.flipRows ? boardDefine('GEA_EMBEDDED_DISPLAY_FLIP_ROWS', 1) : '',
     // The panel's outline, for app code that keeps clear of its edges.
     display?.corners === 'round' ? boardDefine('GEA_EMBEDDED_DISPLAY_ROUND', 1) : '',
     Number.isInteger(display?.corners) ? boardDefine('GEA_EMBEDDED_DISPLAY_CORNER_RADIUS', display.corners) : ''
