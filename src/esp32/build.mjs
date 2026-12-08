@@ -621,10 +621,20 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   const geappHost = app ? appTargetConfig(app, 'esp32', selection.target)?.geapp?.host === true : false
   if (geappHost) {
     const host = appTargetConfig(app, 'esp32', selection.target).geapp
-    capabilities.features = []
+    // Every engine default stays on. Worker realms are not a default (they
+    // move runtime state behind a per-realm slot), so a Home whose programs
+    // may start a Worker names them: geapp.workers.
+    capabilities.features = host.workers ? ['worker-realms'] : []
     if (host.audio) capabilities.audio = true
     if (host.network) capabilities.network = true
     if (host.ble) capabilities.ble = true
+    // The camera driver and echo-cancelled full-duplex audio are built only
+    // when named, so a Home whose programs use them says so.
+    if (host.camera) {
+      capabilities.camera = true
+      capabilities.bindings = [...new Set([...capabilities.bindings, 'camera'])].sort()
+    }
+    if (host.aec) capabilities.aec = true
   }
   // Console-created native nodes require the retained runtime even when the
   // app's original source could use the direct-canvas specialization.
@@ -843,7 +853,7 @@ function preparePartitions(app, config, buildDir, targetId) {
       // are missing or differ (gea.targets.esp32.geapp.bundle): a fresh Home
       // always has them. The bundle is filled after Home links (each app
       // builds against this Home); see bundleGeapps.
-      const bundled = geappBundleIds(appEsp32Config.geapp)
+      const bundled = embeddedGeappBundleIds(appEsp32Config.geapp)
       if (bundled.length) {
         const bundleFile = geappBundleFile(binaryDir)
         if (!dryRun && !existsSync(bundleFile)) {
@@ -962,6 +972,14 @@ function idfRelease(idfPath) {
   let tools = ''
   try { tools = createHash('sha256').update(readFileSync(path.join(idfPath, 'tools', 'tools.json'))).digest('hex').slice(0, 16) } catch {}
   return { version: espIdfVersion(idfPath)?.full || 'unknown', tools }
+}
+
+// The bundled apps Home carries in its own image. With
+// geapp.bundleInstall "after-flash" it carries none: gea flash installs them
+// onto the board's app volume (NAND, a card, the apps partition) instead, so
+// they cost no space in the OTA slot.
+export function embeddedGeappBundleIds(geapp) {
+  return geapp?.bundleInstall === 'after-flash' ? [] : geappBundleIds(geapp)
 }
 
 export function geappBundleIds(geapp) {
@@ -1224,7 +1242,7 @@ async function homeTablesResized(ctx, binaryDir) {
 // just built (signed like any other package) and writes the bundle Home
 // embeds. True when its bytes changed, so Home must link again.
 async function bundleGeapps({ ctx, selection, app, env, prepared, stdout, stderr }) {
-  const ids = geappBundleIds(appTargetConfig(app, 'esp32', selection.target)?.geapp)
+  const ids = embeddedGeappBundleIds(appTargetConfig(app, 'esp32', selection.target)?.geapp)
   if (!ids.length) return false
   const { buildGeapp } = await import('./geapp.mjs')
   const apps = []

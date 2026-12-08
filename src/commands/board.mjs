@@ -1,20 +1,21 @@
+import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 
 import { flag, option, optionList } from '../args.mjs'
 import { loadBoardConfig, normalizeBoardConfig } from '../boards/config.mjs'
 import { resolveBoardSelection } from '../boards/resolve.mjs'
 import { resolveUsbSerialPort, selectionUsbSerial, serialPortPresent, usbSerialList } from '../boards/usb.mjs'
-import { createChildEnv } from '../context.mjs'
+import { cliBin, createChildEnv } from '../context.mjs'
 import { chooseTransport, openDevice, saveScreenshot } from '../device/device.mjs'
 import { geadev } from '../device/serial.mjs'
 import { ExitCode, fail } from '../errors.mjs'
-import { buildEsp32Firmware, buildImages, esp32BuildDir, fullCleanEsp32, requireEspIdf } from '../esp32/build.mjs'
+import { buildEsp32Firmware, buildImages, esp32BuildDir, fullCleanEsp32, geappBundleIds, requireEspIdf } from '../esp32/build.mjs'
 import { buildGeapp } from '../esp32/geapp.mjs'
 import { eraseSlot, flashFirmware, flashImageSet, flashMergedImage, flashOptions, postFlashRestartNote, restoreBootMetadata, stageImage, runEsptoolOverUsb } from '../esp32/flash.mjs'
 import { bleOta, otaEraseSlot, otaFlash, otaStage, waitForReboot } from '../esp32/ota.mjs'
 import { manifestRequestsBleOta } from '../esp32/capabilities.mjs'
 import { runGeaos } from '../geaos/adapter.mjs'
-import { assertTargetEnabled, assertValidApp, discoverApps, resolveRequestedApp, targetEnabledForApp } from '../manifest.mjs'
+import { appTargetConfig, assertTargetEnabled, assertValidApp, discoverApps, findAppById, resolveRequestedApp, targetEnabledForApp } from '../manifest.mjs'
 import { buildRp2350, flashRp2350, rp2350BuildDir } from '../rp2350/adapter.mjs'
 import { runXbox } from '../xbox/adapter.mjs'
 import { success } from '../report.mjs'
@@ -217,15 +218,40 @@ async function flashEsp32(ctx, parsed, rest, options, selection, { monitor }) {
     return 0
   }
   if (selection.usbAppUpdate === 'geadev-ota' && !flag(parsed, 'manual-boot') && !base.dryRun && (await usbAppUpdate({ selection, image, appLabel, env: flashEnv, stdout: base.stdout, stderr: base.stderr }))) {
+    await installBundledGeapps({ ctx, selection, app, env, explicitImage, stdout: base.stdout, stderr: base.stderr })
     if (!monitor) return 0
     return monitorCommand(ctx, parsed, rest, options, selection)
   }
   await flashFirmware({ ...common, images, appImage: image, appLabel })
+  if (!base.dryRun) await installBundledGeapps({ ctx, selection, app, env, explicitImage, stdout: base.stdout, stderr: base.stderr })
   if (!monitor) {
     postFlashRestartNote(selection, base.stderr)
     return 0
   }
   return monitorCommand(ctx, parsed, rest, options, selection)
+}
+
+// A Home with geapp.bundleInstall "after-flash" does not carry its bundled
+// apps in its image: once it is running, each is built against it and
+// installed onto the board's app volume, as gea app install would.
+async function installBundledGeapps({ ctx, selection, app, env, explicitImage, stdout, stderr }) {
+  const geapp = app && !explicitImage ? appTargetConfig(app, 'esp32', selection.target)?.geapp : null
+  if (!geapp?.host || geapp.bundleInstall !== 'after-flash') return
+  const ids = geappBundleIds(geapp)
+  if (!ids.length) return
+  stdout(`Waiting for ${app.id} to answer before installing ${ids.join(', ')}...`)
+  const deadline = Date.now() + 90000
+  for (;;) {
+    const ping = spawnSync(process.execPath, [cliBin, 'devctl', 'ping', '--board', selection.boardName || selection.target], { cwd: ctx.projectRoot, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    if (ping.status === 0) break
+    if (Date.now() > deadline) fail(`${app.id} did not answer within 90 s after flashing, so ${ids.join(', ')} were not installed. Install them with gea app install --board ${selection.boardName || selection.target} <id>.`, ExitCode.deployFailed)
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+  }
+  for (const id of ids) {
+    const bundled = findAppById(ctx, id)
+    if (!bundled) fail(`gea.targets.esp32.geapp.bundle names ${id}, which is not an app in this project.`, ExitCode.usage)
+    await buildGeapp({ ctx, selection, app: bundled, env, homeId: app.id, install: true, stdout, stderr })
+  }
 }
 
 // A board whose USB port is not a ROM console (the ESP32-S31's OTG port) is
