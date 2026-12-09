@@ -692,6 +692,23 @@ async function addToolchainMembers({ home, crtFlags, missing, toolchain, objectD
   return added
 }
 
+// gea.targets.esp32.geapp.statusBar, checked here so a typo fails the build
+// rather than being refused by the board at install.
+function geappStatusBar(value, appId) {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'object' || Array.isArray(value)) fail(`${appId}: geapp.statusBar must be an object ({ transparent, style }).`, ExitCode.usage)
+  const out = {}
+  if (value.transparent !== undefined) {
+    if (typeof value.transparent !== 'boolean') fail(`${appId}: geapp.statusBar.transparent must be true or false.`, ExitCode.usage)
+    out.transparent = value.transparent
+  }
+  if (value.style !== undefined) {
+    if (value.style !== 'light' && value.style !== 'dark') fail(`${appId}: geapp.statusBar.style must be "light" or "dark".`, ExitCode.usage)
+    out.style = value.style
+  }
+  return Object.keys(out).length ? out : null
+}
+
 export async function buildGeapp({ ctx, selection, app, env = ctx.env || process.env, homeId = 'home', install = false, sdkFile = '', stdout = console.log, stderr = console.error }) {
   if (selection.adapter !== 'esp32-idf') fail('--geapp builds programs for ESP32 Home firmware only.', ExitCode.usage)
   if (app.id === homeId) fail(`${app.id} is the Home firmware itself; build it without --geapp.`, ExitCode.usage)
@@ -889,10 +906,14 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
   }
   // gea.targets.esp32.geapp: what the app asks of GeaOS. Permissions are
   // checked by the board (an unknown name refuses the app); pinAssets keeps
-  // its assets in memory so it survives its card being pulled.
+  // its assets in memory so it survives its card being pulled; statusBar is
+  // how GeaOS's status bar starts, before the app's first frame
+  // ({ transparent: true, style: 'dark' }).
   const geaos = config.geapp || {}
   if (Array.isArray(geaos.permissions) && geaos.permissions.length) manifest.permissions = geaos.permissions.map(String)
   if (geaos.pinAssets === true) manifest.pinAssets = true
+  const statusBar = geappStatusBar(geaos.statusBar, app.id)
+  if (statusBar) manifest.statusBar = statusBar
   const icon = chooseIcon(app)
   const iconFile = path.join(packageDir, 'icon.png')
   if (icon && existsSync(icon)) await writeIcon(icon, iconFile, ctx)
