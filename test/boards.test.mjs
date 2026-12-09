@@ -433,7 +433,12 @@ test('the CrowPanel Advanced 5.0 composes on the esp32-p4 base: hosted C6, SC233
   assert.match(cmake, /GEA_EMBEDDED_DISPLAY_RGB_PCLK_IDLE_HIGH=1/)
 
   // The S3-only and P4-only parts stay on their own base.
-  assert.throws(() => normalizeCustomTarget({ ...definition, psram: { mode: 'octal' } }, catalog), /psram is not configurable on the esp32-p4 base/)
+  assert.throws(() => normalizeCustomTarget({ ...definition, psram: { mode: 'octal' } }, catalog), /psram on the esp32-p4 base takes only xip/)
+  // What a P4 board may state: XIP from its in-package PSRAM and the L2 cache.
+  const tuned = normalizeCustomTarget({ ...definition, psram: { xip: true }, cache: { l2SizeKb: 256, l2LineBytes: 128 } }, catalog)
+  assert.deepEqual(tuned.psram, { mode: 'in-package', speed: 0, xip: true })
+  assert.deepEqual(tuned.cache, { l2SizeKb: 256, l2LineBytes: 128 })
+  assert.throws(() => normalizeCustomTarget({ ...definition, cache: { l2SizeKb: 300 } }, catalog), /l2SizeKb/)
   assert.throws(() => normalizeCustomTarget({ ...definition, mcu: 'esp32s3' }, catalog), /mcu 'esp32s3' is not supported\. Supported value: esp32p4/)
   assert.throws(() => normalizeCustomTarget({ ...definition, extends: 'esp32-c3' }, catalog), /extends must be one of esp32-s3, esp32-p4, esp32-s31/)
   assert.throws(

@@ -270,7 +270,10 @@ export function normalizeCustomTarget(raw, catalog) {
   const psram = absent(definition.psram) ? null : object(definition.psram, 'psram')
   // The P4's PSRAM is in the package (16-line HEX, 200MHz), not a module
   // choice: the base configures it, and the S3's octal/quad knobs mean nothing.
-  if (psram && p4) throw new Error('psram is not configurable on the esp32-p4 base: its PSRAM is in-package and the base sets it up.')
+  // Running code from it (xip) is still the board's call.
+  if (psram && p4 && Object.keys(psram).some((key) => key !== 'xip' && !key.startsWith('_'))) {
+    throw new Error('psram on the esp32-p4 base takes only xip: its PSRAM is in-package and the base sets it up.')
+  }
   // The S31's octal PSRAM runs from its own MSPI clock (250MHz) with dedicated
   // pins; the S3's speed and mode choices do not apply, and the base sets it up.
   if (psram && s31) throw new Error('psram is not configurable on the esp32-s31 base: the base sets up its octal PSRAM.')
@@ -288,6 +291,18 @@ export function normalizeCustomTarget(raw, catalog) {
   if (psramSpeed && ![40, 80, 120].includes(psramSpeed)) {
     throw new Error(`psram.speed must be 40, 80 or 120 MHz, not ${psramSpeed}.`)
   }
+
+  // The P4's L2 cache: the vendor firmware's size and line length (IDF's
+  // default is 128 KB with 64-byte lines). A board whose frames and display
+  // lists live in PSRAM is measured faster on the larger cache, but a panel
+  // that scans PSRAM in real time can underrun on 128-byte lines (the
+  // CrowPanel 5.0), so it is the board's setting, not the base's.
+  const cache = absent(definition.cache) ? null : object(definition.cache, 'cache')
+  if (cache && !p4) throw new Error('cache is only configurable on the esp32-p4 base.')
+  const l2SizeKb = cache && !absent(cache.l2SizeKb) ? integer(cache.l2SizeKb, 'cache.l2SizeKb', { min: 128, max: 512 }) : 0
+  if (l2SizeKb && ![128, 256, 512].includes(l2SizeKb)) throw new Error(`cache.l2SizeKb must be 128, 256 or 512, not ${l2SizeKb}.`)
+  const l2LineBytes = cache && !absent(cache.l2LineBytes) ? integer(cache.l2LineBytes, 'cache.l2LineBytes', { min: 64, max: 128 }) : 0
+  if (l2LineBytes && ![64, 128].includes(l2LineBytes)) throw new Error(`cache.l2LineBytes must be 64 or 128, not ${l2LineBytes}.`)
 
   const panel = displayInterface === 'qspi' && !absent(display.panel) ? object(display.panel, 'chips.display.panel') : null
   if (panel && !['co5300', 'sh8601'].includes(display.driver)) throw new Error('Panel startup settings currently support co5300 and sh8601 bindings.')
@@ -446,7 +461,8 @@ export function normalizeCustomTarget(raw, catalog) {
     console: consoleTransport ? { transport: consoleTransport, baud: consoleBaud, uart: consoleUart } : null,
     wireless: wirelessConfig,
     camera: cameraConfig,
-    psram: psramMode ? { mode: psramMode, speed: psramSpeed, xip: psramXip } : null,
+    psram: psramMode ? { mode: psramMode, speed: psramSpeed, xip: psramXip } : p4 && psramXip ? { mode: 'in-package', speed: 0, xip: true } : null,
+    cache: l2SizeKb || l2LineBytes ? { l2SizeKb, l2LineBytes } : null,
     buses: {
       i2c: i2c === null ? null : {
         sda: pin(i2c.sda, 'buses.i2c.sda'),
