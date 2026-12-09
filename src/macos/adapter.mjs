@@ -1,11 +1,12 @@
 import { nativeScriptBuildEnv } from '../build-config.mjs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
 import { CliError, ExitCode, fail } from '../errors.mjs'
 import { formatCommand } from '../run.mjs'
+import { dependencyGeatscPlugins } from '../geatsc-plugins.mjs'
 
 // macOS is a platform, not a board: it has no alias, no catalog entry and no
 // @geastack/targets dependency, so it never goes through board selection. The
@@ -64,9 +65,9 @@ export function appleTargetScript(app, platform, scriptName, env = process.env) 
 // resolves a project from cwd, and a root's own package.json is one of the
 // places discovery looks, so an app outside the examples workspace resolves
 // like any other. Nothing announces the path a second time.
-export function appleChildEnv(app, env, require) {
+export function appleChildEnv(app, env) {
   const childEnv = { ...env }
-  const plugins = geatscPluginsOf(app, require)
+  const plugins = geatscPluginsOf(app)
   if (plugins.length > 0) childEnv.GEA_EXTRA_GEATSC_PLUGINS = plugins.join(path.delimiter)
   return childEnv
 }
@@ -90,22 +91,8 @@ function platformLabel(platform) {
 // a package's own -- three-batched-mesh's probe wraps native-webgl-angle's and
 // re-runs its source transforms -- does not end up applied twice, and it keeps
 // "the app states its plugins" a real choice rather than an override.
-function geatscPluginsOf(app, require) {
+function geatscPluginsOf(app) {
   const own = path.join(app.root, 'geatsc-plugin.mjs')
   if (existsSync(own)) return [own]
-  const plugins = []
-  let manifest = {}
-  try {
-    manifest = JSON.parse(readFileSync(path.join(app.root, 'package.json'), 'utf8'))
-  } catch {
-    return plugins
-  }
-  for (const name of Object.keys({ ...manifest.dependencies, ...manifest.devDependencies })) {
-    try {
-      plugins.push(require.resolve(`${name}/geatsc-plugin`))
-    } catch {
-      // The package ships no plugin, which is the normal case.
-    }
-  }
-  return plugins
+  return dependencyGeatscPlugins(app.root).map((plugin) => plugin.file)
 }

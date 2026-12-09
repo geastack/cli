@@ -23,6 +23,7 @@ import { listAppSources } from './source-set.mjs'
 import { writeFlashPlan } from './partitions.mjs'
 import { generateWifiConfig } from './wifi-config.mjs'
 import { hint, warn } from '../report.mjs'
+import { dependencyGeatscPlugins } from '../geatsc-plugins.mjs'
 import { onPath } from '../toolchain.mjs'
 
 // The ESP-IDF build. Everything the old bash board script decided about a
@@ -171,7 +172,7 @@ export function requireEspIdf(env, log, selection = null) {
 
 // The per-app sdkconfig policy: development logging, the board's stack
 // sizes, the S3 instruction cache and the BLE host exactly as the app needs.
-export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, bleOta, partitionCsv, boardConsole, boardPsram, boardRgbPanel, boardWireless = null, boardCamera = null, boardChipRevision = 0, geappHost = false }) {
+export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, bleOta, partitionCsv, boardConsole, boardPsram, boardRgbPanel, boardWireless = null, boardCamera = null, boardCache = null, boardChipRevision = 0, geappHost = false }) {
   const set = (key, value) => sdkconfig.set(key, value)
   const unset = (key) => sdkconfig.unset(key)
   // A board value the app's own defaults may replace. Every value this policy
@@ -242,7 +243,9 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
   // quad-wired module does not fail the build or the boot: it brings PSRAM up
   // wrong, and the damage shows as corruption under load far from here.
   if (boardPsram) {
-    if (boardPsram.mode === 'none') {
+    if (boardPsram.mode === 'in-package') {
+      // The P4 base sets its in-package PSRAM up; only XIP is the board's.
+    } else if (boardPsram.mode === 'none') {
       unset('CONFIG_SPIRAM')
       unset('CONFIG_SPIRAM_MODE_OCT')
       unset('CONFIG_SPIRAM_MODE_QUAD')
@@ -267,12 +270,21 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
         if (boardPsram.speed === 120 && boardPsram.mode === 'octal') board('CONFIG_IDF_EXPERIMENTAL_FEATURES', 'y')
         unset('CONFIG_SPIRAM_TIMING_TUNING_POINT_VIA_TEMPERATURE_SENSOR')
       }
-      if (boardPsram.xip) {
-        board('CONFIG_SPIRAM_XIP_FROM_PSRAM', 'y')
-        board('CONFIG_SPIRAM_FETCH_INSTRUCTIONS', 'y')
-        board('CONFIG_SPIRAM_RODATA', 'y')
-      }
     }
+    if (boardPsram.mode !== 'none' && boardPsram.xip) {
+      board('CONFIG_SPIRAM_XIP_FROM_PSRAM', 'y')
+      board('CONFIG_SPIRAM_FETCH_INSTRUCTIONS', 'y')
+      board('CONFIG_SPIRAM_RODATA', 'y')
+    }
+  }
+
+  if (boardCache?.l2SizeKb) {
+    for (const kb of [128, 256, 512]) if (kb !== boardCache.l2SizeKb) unset(`CONFIG_CACHE_L2_CACHE_${kb}KB`)
+    board(`CONFIG_CACHE_L2_CACHE_${boardCache.l2SizeKb}KB`, 'y')
+  }
+  if (boardCache?.l2LineBytes) {
+    for (const bytes of [64, 128]) if (bytes !== boardCache.l2LineBytes) unset(`CONFIG_CACHE_L2_CACHE_LINE_${bytes}B`)
+    board(`CONFIG_CACHE_L2_CACHE_LINE_${boardCache.l2LineBytes}B`, 'y')
   }
 
   // A P4's hosted WiFi/BLE coprocessor: esp_hosted takes its SDIO bus and the
@@ -712,6 +724,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   let boardRgbPanel = false
   let boardWireless = null
   let boardCamera = null
+  let boardCache = null
   let boardChipRevision = 0
   // Physical buttons: the board's JSON list with the app's changes, generated
   // into a header the firmware's button service includes.
@@ -756,6 +769,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
     boardRgbPanel = display?.interface === 'rgb' ? { restartInVsync: display.restartInVsync !== false } : false
     boardWireless = generated.target.wireless
     boardCamera = generated.target.camera
+    boardCache = generated.target.cache
     boardChipRevision = generated.target.chipRevision
     log(`Generated custom board files in ${outDir} (${path.basename(generated.headerPath)}, ${path.basename(generated.cmakePath)})`)
   }
@@ -832,7 +846,12 @@ function preparePartitions(app, config, buildDir, targetId) {
     const appDefines = [env.GEA_NATIVE_DEBUGGER === '1' && 'GEA_NATIVE_DEBUGGER=1', env.GEA_NATIVE_DEBUGGER === '1' && `GEA_NATIVE_DEBUGGER_FPS=${debugFps(env.GEA_DEBUGGER_FPS === '0' ? undefined : env.GEA_DEBUGGER_FPS)}`, withRendererFeatureDefines(resolvedBuild.defines.join(';'), env.GEA_NATIVE_DEBUGGER === '1' ? capabilities.features.filter(f => f === 'worker-realms') : capabilities.features, { devicePixelRatio: cssDpr ? Number(cssDpr) : undefined }), cssDpr && `GEA_EMBEDDED_CSS_LAYOUT_DEVICE_PIXEL_RATIO=${cssDpr}`, !capabilities.websocket && 'GEA_EMBEDDED_WEBSOCKET_DISABLED=1']
       .filter(Boolean)
       .join(';')
-    let appDefinesWithHost = appDefines
+    // @geastack/parallel's regions run compiled code on the second core. Its
+    // plugin turns the region runtime on in the units it emits; every other
+    // unit that includes the runtime (the framework's) must agree on it, so
+    // it is a build-wide define.
+    const dependencyPlugins = dependencyGeatscPlugins(app.root)
+    let appDefinesWithHost = dependencyPlugins.some((plugin) => plugin.name === '@geastack/parallel') ? [appDefines, 'GEA_RUNTIME_PARALLEL=1'].filter(Boolean).join(';') : appDefines
     let bundleEmbed = ''
     const appLinkOptions = [...appEsp32Config.linkOptions]
     if (geappHost) {
@@ -889,11 +908,15 @@ function preparePartitions(app, config, buildDir, targetId) {
       GEA_EMBEDDED_APP_PARTITION_DATA: partitionPayloads,
       // gea.compilerPlugins: the app's own geatsc plugins, e.g. one declaring
       // the native host functions its TSX calls.
-      GEA_EMBEDDED_APP_GEATSC_PLUGINS: app.compilerPlugins.map((plugin) => path.join(app.root, plugin)).join(';')
+      // with the ones its dependencies ship (`dependencyGeatscPlugins`).
+      GEA_EMBEDDED_APP_GEATSC_PLUGINS: [...new Set([...app.compilerPlugins.map((plugin) => path.join(app.root, plugin)), ...dependencyPlugins.map((plugin) => plugin.file)])].join(';')
     }
     idfArgs.push(`-DGEA_EMBEDDED_APP=${app.id}`, `-DGEA_EMBEDDED_APP_META=${cmakeValue(meta)}`)
     if (cssDpr) idfArgs.push(`-DGEA_EMBEDDED_CSS_DEVICE_PIXEL_RATIO=${cssDpr}`)
-    for (const [name, value] of Object.entries(appNative)) if (value) idfArgs.push(`-D${name}=${cmakeValue(value)}`)
+    // Every one is passed, empty included: CMake keeps a -D value in its cache,
+    // so an app that drops its last compiler plugin or native define would
+    // otherwise go on building with the old one.
+    for (const [name, value] of Object.entries(appNative)) idfArgs.push(`-D${name}=${value ? cmakeValue(value) : ''}`)
     idfArgs.push(
       `-DGEA_EMBEDDED_CAPABILITY_NETWORK=${capabilities.network ? 1 : 0}`,
       `-DGEA_EMBEDDED_CAPABILITY_BLE=${capabilities.ble ? 1 : 0}`,
@@ -908,7 +931,7 @@ function preparePartitions(app, config, buildDir, targetId) {
     // conditional components such as bt enter the dependency graph.
     childEnv.GEA_EMBEDDED_APP = app.id
     childEnv.GEA_EMBEDDED_APP_META = cmakeValue(meta)
-    for (const [name, value] of Object.entries(appNative)) if (value) childEnv[name] = cmakeValue(value)
+    for (const [name, value] of Object.entries(appNative)) childEnv[name] = value ? cmakeValue(value) : ''
     if (bleOta) childEnv.GEA_EMBEDDED_BLE_OTA = '1'
     log(`App capabilities: network=${capabilities.network ? 1 : 0} ble=${capabilities.ble ? 1 : 0} audio=${capabilities.audio ? 1 : 0}`)
     generateWifiConfig(app.root, path.join(binaryDir, 'apps', app.id, 'wifi_config.h'))
@@ -927,6 +950,7 @@ function preparePartitions(app, config, buildDir, targetId) {
     boardRgbPanel,
     boardWireless,
     boardCamera,
+    boardCache,
     boardChipRevision,
     geappHost
   }).save()
