@@ -822,16 +822,24 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
     : []
   const fontRatio = home.flags.find((flag) => flag.startsWith('-DGEA_EMBEDDED_CSS_DEVICE_PIXEL_RATIO='))?.split('=')[1]
     || sdk.cssDevicePixelRatio || '1.0'
+  // Glyph baking the board config chose for Home (a 1-bit panel's crisp glyphs,
+  // a four-gray panel's 2-bit atlas); 0 or absent is the default bake.
+  const homeDefine = (name) => home.flags.find((flag) => flag.startsWith(`-D${name}=`))?.split('=')[1]
+  const fontArgs = [['GEA_EMBEDDED_FONT_SUPERSAMPLE', '--font-supersample'], ['GEA_EMBEDDED_FONT_ATLAS_BITS', '--font-atlas-bits']]
+    .flatMap(([define, option]) => {
+      const value = homeDefine(define)
+      return value && value !== '0' ? [option, value] : []
+    })
   const emitArgs = [
     path.join(ctx.corePackageDir, 'scripts', 'build-gea-vite-geatsc.mjs'),
     '--build-config', source.buildConfigFile,
     '--app-dir', app.root,
     '--entry', app.entry,
-    '--cpp-board', sdk.board,
     '--out-dir', generatedDir,
     '--geatsc-bin', path.join(ctx.compilerPackageDir, 'dist', 'cli.js'),
     ...fontViewportArgs,
     '--font-device-pixel-ratio', fontRatio,
+    ...fontArgs,
     '--pixel-panel-endian', '1',
     '--gea-ir-backend',
     '--cpp-prelude-symbol', 'gea_plugin_cpp_register_prelude',
