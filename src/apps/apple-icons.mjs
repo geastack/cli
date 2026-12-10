@@ -152,6 +152,160 @@ export function prepareWatchosAppIconAssets({ repoRoot, app, assetsDir }) {
   return appIconSetDir
 }
 
+// tvOS wants a brand-asset bundle, not an AppIcon set: a layered icon (two to
+// five image layers, which the Home screen moves apart as the focus tilts) at
+// the Home screen's 400x240 points and the App Store's 1280x768 pixels, and
+// the top shelf pictures shown when the app sits in the top row.
+const TVOS_BRAND_ASSETS_NAME = 'App Icon & Top Shelf Image'
+const TVOS_ICON_STACKS = [
+  { filename: 'App Icon.imagestack', size: '400x240', scales: [1, 2] },
+  { filename: 'App Icon - App Store.imagestack', size: '1280x768', scales: [1] },
+]
+const TVOS_TOP_SHELF_IMAGES = [
+  { filename: 'Top Shelf Image.imageset', role: 'top-shelf-image', size: '1920x720', art: 'top-shelf.png' },
+  { filename: 'Top Shelf Image Wide.imageset', role: 'top-shelf-image-wide', size: '2320x720', art: 'top-shelf-wide.png' },
+]
+// A 1x1 transparent PNG, scaled up for the front layer of a flat icon.
+const TRANSPARENT_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='
+
+const XCODE_INFO = { author: 'xcode', version: 1 }
+
+function writeContents(dir, contents) {
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(dir, 'Contents.json'), `${JSON.stringify({ ...contents, info: XCODE_INFO }, null, 2)}\n`)
+}
+
+function sips(args, what) {
+  const result = spawnSync('sips', args, { encoding: 'utf8' })
+  if (result.status !== 0) {
+    const detail = result.stderr || result.stdout || `exit ${result.status}`
+    throw new Error(`Failed to ${what}: ${detail.trim()}`)
+  }
+}
+
+// Scales `sourcePath` to `height`, keeping its proportions, and centres it on
+// a width x height picture filled with `color` (RRGGBB).
+function fitPng(sourcePath, outputPath, width, height, color) {
+  mkdirSync(path.dirname(outputPath), { recursive: true })
+  sips(['-s', 'format', 'png', '--resampleHeight', String(height), sourcePath, '--out', outputPath], `scale ${sourcePath}`)
+  sips(['--padToHeightWidth', String(height), String(width), '--padColor', color, outputPath, '--out', outputPath], `pad ${sourcePath}`)
+}
+
+// Scales `sourcePath` to exactly width x height (art drawn for the shape).
+function stretchPng(sourcePath, outputPath, width, height) {
+  mkdirSync(path.dirname(outputPath), { recursive: true })
+  sips(['-s', 'format', 'png', '-z', String(height), String(width), sourcePath, '--out', outputPath], `resize ${sourcePath}`)
+}
+
+function transparentPng(outputPath, width, height) {
+  mkdirSync(path.dirname(outputPath), { recursive: true })
+  writeFileSync(outputPath, Buffer.from(TRANSPARENT_PNG, 'base64'))
+  stretchPng(outputPath, outputPath, width, height)
+}
+
+// The colour near the icon's top-left corner as RRGGBB, the backdrop a square
+// icon is centred on; black when it cannot be read or is transparent. Read 4%
+// inside the edge, past a hairline border or a slightly rounded corner.
+function iconCornerColor(sourcePath, workDir) {
+  const bmp = path.join(workDir, 'corner.bmp')
+  mkdirSync(workDir, { recursive: true })
+  const size = spawnSync('sips', ['-g', 'pixelWidth', sourcePath], { encoding: 'utf8' })
+  const width = Number(/pixelWidth: (\d+)/.exec(size.stdout || '')?.[1] || 0)
+  const inset = String(Math.round(width * 0.04))
+  const result = spawnSync('sips', ['-c', '1', '1', '--cropOffset', inset, inset, '-s', 'format', 'bmp', sourcePath, '--out', bmp], { encoding: 'utf8' })
+  try {
+    if (result.status !== 0) return '000000'
+    const data = readFileSync(bmp)
+    const offset = data.readUInt32LE(10)
+    const bits = data.readUInt16LE(28)
+    if (bits === 32 && data[offset + 3] === 0) return '000000'
+    return [data[offset + 2], data[offset + 1], data[offset]].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  } catch {
+    return '000000'
+  } finally {
+    rmSync(bmp, { force: true })
+  }
+}
+
+// The art an app drew for tvOS itself, in <app>/icons/tvos/: front.png,
+// middle.png and back.png (at least front and back, at 1280x768 or the same
+// 5:3 shape), top-shelf.png (1920x720) and top-shelf-wide.png (2320x720).
+// Each piece it leaves out is made from the square icon.
+export function tvosIconArt(repoRoot, app) {
+  const dir = path.resolve(repoRoot, app.root, 'icons', 'tvos')
+  const file = (name) => {
+    const candidate = path.join(dir, name)
+    return existsSync(candidate) ? candidate : ''
+  }
+  const layers = ['front', 'middle', 'back'].map((name) => ({ name, path: file(`${name}.png`) })).filter((layer) => layer.path)
+  return {
+    layers: file('front.png') && file('back.png') ? layers : [],
+    topShelf: Object.fromEntries(TVOS_TOP_SHELF_IMAGES.map((image) => [image.art, file(image.art)])),
+  }
+}
+
+export function prepareTvosAppIconAssets({ repoRoot, app, assetsDir }) {
+  if (!repoRoot) throw new Error('prepareTvosAppIconAssets requires repoRoot')
+  if (!app) throw new Error('prepareTvosAppIconAssets requires app')
+  if (!assetsDir) throw new Error('prepareTvosAppIconAssets requires assetsDir')
+
+  const sourcePath = resolveAppleIconSourcePath(repoRoot, app)
+  const art = tvosIconArt(repoRoot, app)
+  const brandDir = path.join(assetsDir, `${TVOS_BRAND_ASSETS_NAME}.brandassets`)
+  rmSync(brandDir, { recursive: true, force: true })
+  const color = iconCornerColor(sourcePath, brandDir)
+
+  // Without drawn layers the icon is flat: the square icon centred on its own
+  // corner colour at the back, and a transparent layer in front, since tvOS
+  // takes no icon of fewer than two layers.
+  const layers = art.layers.length
+    ? art.layers.map((layer) => ({ name: layer.name, draw: (out, w, h) => stretchPng(layer.path, out, w, h) }))
+    : [
+        { name: 'front', draw: transparentPng },
+        { name: 'back', draw: (out, w, h) => fitPng(sourcePath, out, w, h, color) },
+      ]
+  const layerFolder = (name) => `${name[0].toUpperCase()}${name.slice(1)}.imagestacklayer`
+
+  for (const stack of TVOS_ICON_STACKS) {
+    const stackDir = path.join(brandDir, stack.filename)
+    const [width, height] = stack.size.split('x').map(Number)
+    writeContents(stackDir, { layers: layers.map((layer) => ({ filename: layerFolder(layer.name) })) })
+    for (const layer of layers) {
+      const layerDir = path.join(stackDir, layerFolder(layer.name))
+      writeContents(layerDir, {})
+      const imageSetDir = path.join(layerDir, 'Content.imageset')
+      const images = stack.scales.map((scale) => {
+        const filename = `${layer.name}@${scale}x.png`
+        layer.draw(path.join(imageSetDir, filename), width * scale, height * scale)
+        return { idiom: 'tv', filename, scale: `${scale}x` }
+      })
+      writeContents(imageSetDir, { images })
+    }
+  }
+
+  for (const shelf of TVOS_TOP_SHELF_IMAGES) {
+    const imageSetDir = path.join(brandDir, shelf.filename)
+    const [width, height] = shelf.size.split('x').map(Number)
+    const images = [1, 2].map((scale) => {
+      const filename = `${shelf.art.replace('.png', '')}@${scale}x.png`
+      const out = path.join(imageSetDir, filename)
+      const drawn = art.topShelf[shelf.art]
+      if (drawn) stretchPng(drawn, out, width * scale, height * scale)
+      else fitPng(sourcePath, out, width * scale, height * scale, color)
+      return { idiom: 'tv', filename, scale: `${scale}x` }
+    })
+    writeContents(imageSetDir, { images })
+  }
+
+  writeContents(brandDir, {
+    assets: [
+      ...TVOS_ICON_STACKS.map((stack) => ({ filename: stack.filename, idiom: 'tv', role: 'primary-app-icon', size: stack.size })),
+      ...TVOS_TOP_SHELF_IMAGES.map((shelf) => ({ filename: shelf.filename, idiom: 'tv', role: shelf.role, size: shelf.size })),
+    ],
+  })
+  return brandDir
+}
+
 export function writeIcnsFromIconset({ iconsetDir, icnsPath }) {
   const chunks = MACOS_ICNS_CHUNKS.map(({ type, filename }) => {
     const data = readFileSync(path.join(iconsetDir, filename))

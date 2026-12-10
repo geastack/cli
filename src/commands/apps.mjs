@@ -93,15 +93,16 @@ async function icons(ctx, parsed, args, options) {
 }
 
 // The Apple build scripts call this per app: the iOS and watchOS generators
-// want an AppIcon.appiconset inside their asset catalog, the macOS bundle wants
-// an AppIcon.icns in Resources. --signature prints a digest of every input the
+// want an AppIcon.appiconset inside their asset catalog, the tvOS one the
+// "App Icon & Top Shelf Image" brand assets, the macOS bundle wants an
+// AppIcon.icns in Resources. --signature prints a digest of every input the
 // icon depends on so the scripts can skip regeneration when nothing changed.
 async function appleIcons(ctx, parsed, args, options) {
-  const usage = 'gea apps apple-icons <app-id> --platform ios|watchos --assets-dir <dir> | --platform macos --build-dir <dir> --resources-dir <dir> [--signature]'
+  const usage = 'gea apps apple-icons <app-id> --platform ios|tvos|watchos --assets-dir <dir> | --platform macos --build-dir <dir> --resources-dir <dir> [--signature]'
   const app = resolveRequestedApp(ctx, parsed, args)
   assertValidApp(app)
   const platform = option(parsed, 'platform', '')
-  if (!['ios', 'watchos', 'macos'].includes(platform)) fail(usage, ExitCode.usage)
+  if (!['ios', 'tvos', 'watchos', 'macos'].includes(platform)) fail(usage, ExitCode.usage)
   const icons = await import('../apps/apple-icons.mjs')
   const repoRoot = ctx.projectRoot
   if (flag(parsed, 'signature')) {
@@ -117,13 +118,18 @@ async function appleIcons(ctx, parsed, args, options) {
     addFile(path.join(ctx.cliPackageRoot, 'src', 'apps', 'apple-icons.mjs'))
     hash.update(JSON.stringify({ id: app.id, root: appSummary(ctx, app).root, icons: app.icons || {}, platform }))
     addFile(icons.resolveAppleIconSourcePath(repoRoot, app))
+    if (platform === 'tvos') {
+      const art = icons.tvosIconArt(repoRoot, app)
+      for (const layer of art.layers) addFile(layer.path)
+      for (const file of Object.values(art.topShelf)) if (file) addFile(file)
+    }
     options.stdout(hash.digest('hex'))
     return 0
   }
-  if (platform === 'ios' || platform === 'watchos') {
+  if (platform === 'ios' || platform === 'tvos' || platform === 'watchos') {
     const assetsDir = option(parsed, 'assets-dir', '')
     if (!assetsDir) fail(usage, ExitCode.usage)
-    const prepare = platform === 'ios' ? icons.prepareIosAppIconAssets : icons.prepareWatchosAppIconAssets
+    const prepare = { ios: icons.prepareIosAppIconAssets, tvos: icons.prepareTvosAppIconAssets, watchos: icons.prepareWatchosAppIconAssets }[platform]
     options.stdout(prepare({ repoRoot, app, assetsDir: path.resolve(ctx.cwd, assetsDir) }))
     return 0
   }
