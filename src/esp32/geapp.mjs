@@ -827,7 +827,6 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
     '--build-config', source.buildConfigFile,
     '--app-dir', app.root,
     '--entry', app.entry,
-    '--cpp-board', sdk.board,
     '--out-dir', generatedDir,
     '--geatsc-bin', path.join(ctx.compilerPackageDir, 'dist', 'cli.js'),
     ...fontViewportArgs,
