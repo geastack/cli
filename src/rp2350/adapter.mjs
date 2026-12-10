@@ -6,6 +6,7 @@ import path from 'node:path'
 
 import { attachedSelectionSerial, resolvePicotoolSelection } from '../boards/usb.mjs'
 import { CliError, ExitCode, fail } from '../errors.mjs'
+import { resolveAppCapabilities } from '../esp32/capabilities.mjs'
 import { appCmakeMeta } from '../manifest.mjs'
 import { formatCommand } from '../run.mjs'
 import { findOnPath } from '../toolchain.mjs'
@@ -116,7 +117,11 @@ export function buildRp2350({ ctx, selection, app = null, env, dryRun = false, s
   const cmake = cmakeBinary(toolEnv)
   const buildDir = rp2350BuildDir(ctx, selection)
   const buildConfig = writeBuildConfig(buildDir, resolvedBuild)
-  const configure = ['-S', selection.targetDir, '-B', buildDir, `-DGEA_BUILD_CONFIG_FILE=${buildConfig.cmake}`, `-DGEA_BUILD_CONFIG_JSON=${buildConfig.json}`, `-DGEA_BUILD_CONFIG_HASH=${buildConfig.hash}`, `-DGEA_EMBEDDED_APP_DEFINES=${resolvedBuild.defines.join(';')}`]
+  // A program that starts workers needs per-realm runtime state; every other
+  // program keeps the cheaper single-realm runtime.
+  const defines = [...resolvedBuild.defines]
+  if (app && resolveAppCapabilities(ctx, app, { env }).features.includes('worker-realms')) defines.push('GEA_RUNTIME_REALMS=1')
+  const configure = ['-S', selection.targetDir, '-B', buildDir, `-DGEA_BUILD_CONFIG_FILE=${buildConfig.cmake}`, `-DGEA_BUILD_CONFIG_JSON=${buildConfig.json}`, `-DGEA_BUILD_CONFIG_HASH=${buildConfig.hash}`, `-DGEA_EMBEDDED_APP_DEFINES=${defines.join(';')}`]
   if (resolvedBuild.cssDevicePixelRatio) configure.push(`-DGEA_EMBEDDED_CSS_DEVICE_PIXEL_RATIO=${resolvedBuild.cssDevicePixelRatio}`)
   const buildEnv = { ...toolEnv }
   if (app) {
