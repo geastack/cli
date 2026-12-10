@@ -637,6 +637,18 @@ async function buildAppComponents({ ctx, selection, app, env, config, source, ho
   return { objects, archives }
 }
 
+// The sections of an object that hold writable data -- a buffer, a lock, a
+// function-local static and its guard. Such data must be Home's one copy: a
+// second one in the program would be silently out of step with it. Relocated
+// read-only data (.data.rel.ro) and DW.ref personality pointers are not state.
+function writableSections(readelf, object) {
+  const sections = spawnSync(readelf, ['-SW', object], { encoding: 'utf8' }).stdout || ''
+  return sections.split('\n')
+    .map((line) => /\]\s+(\.(?:s?data|s?bss|tdata|tbss)\S*)\s+\S+\s+[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)/.exec(line))
+    .filter((m) => m && Number.parseInt(m[2], 16) > 0 && !m[1].includes('DW.ref.') && !m[1].startsWith('.data.rel.ro'))
+    .map((m) => m[1])
+}
+
 // A toolchain function the program calls that Home does not export -- Home
 // links only what its own code reaches, and the keep list leaves out library
 // members that call what the firmware lacks (libstdc++'s float to_chars needs
@@ -644,7 +656,7 @@ async function buildAppComponents({ ctx, selection, app, env, config, source, ho
 // the same library Home's would come from, made position-independent. Only a
 // member without writable data qualifies: anything with state (a buffer, a
 // lock, errno) must be Home's one copy, never a second one in the program.
-async function addToolchainMembers({ home, crtFlags, missing, toolchain, objectDir, env, log, stderr }) {
+async function addToolchainMembers({ home, crtFlags, flagsFile, missing, toolchain, objectDir, env, log, stderr }) {
   const archFlags = crtFlags.filter((flag) => /^-march=|^-mabi=/.test(flag))
   const nm = home.compiler.replace(/g\+\+(\.exe)?$/, 'nm$1')
   const readelf = readelfFor(home.compiler)
@@ -660,8 +672,20 @@ async function addToolchainMembers({ home, crtFlags, missing, toolchain, objectD
     const defined = spawnSync(nm, ['-A', '-g', '--defined-only', file], { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout || ''
     const members = new Map()
     for (const line of defined.split('\n')) {
-      const match = /^[^:]+:([^:]+):[0-9a-f]*\s+([TDRB])\s+(\S+)$/.exec(line)
-      if (match && wanted.has(match[3]) && !members.has(match[3])) members.set(match[3], match[1])
+      const match = /^[^:]+:([^:]+):[0-9a-f]*\s+([TDRBWV])\s+(\S+)$/.exec(line)
+      if (!match || !wanted.has(match[3])) continue
+      // A weak definition is a template instantiation libstdc++'s headers
+      // declare `extern template`. Its member also holds the facet ids and
+      // vtables, which are Home's, so the function alone is instantiated in
+      // the program (see addToolchainInstantiations).
+      if (/[WV]/.test(match[2])) {
+        if (library === 'libstdc++.a') {
+          wanted.delete(match[3])
+          toolchain.instantiations.add(match[3])
+        }
+        continue
+      }
+      if (!members.has(match[3])) members.set(match[3], match[1])
     }
     for (const [name, member] of members) {
       wanted.delete(name)
@@ -671,11 +695,9 @@ async function addToolchainMembers({ home, crtFlags, missing, toolchain, objectD
       const bytes = spawnSync(ar, ['p', file, member], { maxBuffer: 1 << 28 }).stdout
       if (!bytes?.length) continue
       writeFileSync(target, bytes)
-      const sections = spawnSync(readelf, ['-SW', target], { encoding: 'utf8' }).stdout || ''
-      const state = sections.split('\n').map((line) => /\]\s+(\.(?:s?data|s?bss|tdata|tbss)\S*)\s+\S+\s+[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)/.exec(line))
-        .filter((m) => m && Number.parseInt(m[2], 16) > 0 && !m[1].includes('DW.ref.'))
+      const state = writableSections(readelf, target)
       if (state.length) {
-        stderr(`[geapp] ${name} is in ${library}(${member}), which has its own state (${state.map((m) => m[1]).join(', ')}); it must come from Home.`)
+        stderr(`[geapp] ${name} is in ${library}(${member}), which has its own state (${state.join(', ')}); it must come from Home.`)
         rmSync(target, { force: true })
         continue
       }
@@ -685,9 +707,65 @@ async function addToolchainMembers({ home, crtFlags, missing, toolchain, objectD
       added++
     }
   }
+  added += await addToolchainInstantiations({ home, flagsFile, toolchain, env, log, stderr })
   if (added) {
     rmSync(toolchain.archive, { force: true })
     await run(ar, ['rcs', toolchain.archive, ...toolchain.members.values()], { env, label: 'archiving toolchain members' })
+  }
+  return added
+}
+
+// libstdc++'s explicit instantiations (the wchar_t streams and facets
+// std::wregex needs) are weak, and Home's --gc-sections keeps only the ones
+// Home calls. Each missing one is instantiated again in the program from its
+// demangled signature -- `template <signature>;` -- against the same headers;
+// everything with state it reaches (facet ids, vtables, VTTs) is still
+// imported from Home. A signature that does not compile as an explicit
+// instantiation is left missing, and the import check names it.
+async function addToolchainInstantiations({ home, flagsFile, toolchain, env, log, stderr }) {
+  const pending = [...toolchain.instantiations].filter((name) => !toolchain.instantiated.has(name))
+  if (!pending.length) return 0
+  const cxxfilt = home.compiler.replace(/g\+\+(\.exe)?$/, 'c++filt$1')
+  const demangled = (spawnSync(cxxfilt, pending, { encoding: 'utf8' }).stdout || '').split('\n')
+  const dir = path.dirname(toolchain.archive)
+  const headers = ['locale', 'sstream', 'istream', 'ostream', 'string', 'regex', 'iomanip', 'fstream']
+  const prelude = headers.map((header) => `#include <${header}>`).join('\n') + '\n'
+  let added = 0
+  for (const [index, name] of pending.entries()) {
+    toolchain.instantiated.add(name)
+    const signature = (demangled[index] || '').trim()
+    if (!signature || signature === name) continue
+    const key = `instantiate-${toolchain.members.size}`
+    const source = path.join(dir, `${key}.cpp`)
+    const object = path.join(dir, `${key}.o`)
+    // The demangler spells a function template's return type but not that of
+    // a member of a class template (`basic_stringbuf<wchar_t>::_M_stringbuf_init`
+    // returns void), so a signature that fails as written is tried as void.
+    let compiled = false
+    let failure = ''
+    for (const declaration of [signature, `void ${signature}`]) {
+      writeFileSync(source, `${prelude}template ${declaration};\n`)
+      try {
+        await run(home.compiler, [`@${flagsFile}`, '-c', source, '-o', object], { env, label: `instantiating ${signature}` })
+        compiled = true
+        break
+      } catch (error) {
+        failure ||= String(error.message).split('\n').find((line) => /error:/.test(line)) || 'compile failed'
+      }
+    }
+    if (!compiled) {
+      stderr(`[geapp] ${name} could not be instantiated in the program: ${failure}`)
+      continue
+    }
+    const state = writableSections(readelfFor(home.compiler), object)
+    if (state.length) {
+      stderr(`[geapp] ${signature} has its own state (${state.join(', ')}); it must come from Home, so it is not instantiated in the program.`)
+      rmSync(object, { force: true })
+      continue
+    }
+    toolchain.members.set(key, object)
+    log(`${signature}: instantiated in the program; Home does not export it`)
+    added++
   }
   return added
 }
@@ -820,7 +898,7 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
   // No -specs: picolibc's specs bring its startup files, libraries and linker
   // script, all of which belong to Home.
   const linkFlags = crtFlags.filter((flag) => !flag.startsWith('-specs='))
-  const toolchain = { archive: path.join(objectDir, 'toolchain', 'libgeapp-toolchain.a'), members: new Map() }
+  const toolchain = { archive: path.join(objectDir, 'toolchain', 'libgeapp-toolchain.a'), members: new Map(), instantiations: new Set(), instantiated: new Set() }
   let imports
   let missing
   for (let round = 0; ; round++) {
@@ -844,8 +922,8 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
     ], { env, label: 'link' })
     imports = programImports(readelf, so)
     missing = [...imports].filter((name) => !exported.has(name) && !LOADER_PROVIDED.has(name)).sort()
-    if (!missing.length || round >= 4) break
-    if (!await addToolchainMembers({ home, crtFlags, missing, toolchain, objectDir, env, log, stderr })) break
+    if (!missing.length || round >= 8) break
+    if (!await addToolchainMembers({ home, crtFlags, flagsFile, missing, toolchain, objectDir, env, log, stderr })) break
   }
 
   if (isXtensa(home.compiler)) {
