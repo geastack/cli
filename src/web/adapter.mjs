@@ -163,6 +163,7 @@ async function startSimulatorServer({ ctx, app, env, simulatorDir, paths, port, 
   // vite belongs to the simulator package, not to this one.
   const viteEntry = createRequire(path.join(simulatorDir, 'package.json')).resolve('vite')
   const { createServer } = await import(pathToFileURL(viteEntry).href)
+  const plugins = await webPreloadPlugins(simulatorDir, app, stdout)
   const server = await createServer({
     root: appRoot,
     configFile,
@@ -170,6 +171,7 @@ async function startSimulatorServer({ ctx, app, env, simulatorDir, paths, port, 
     // installed package, which may be read-only and is not this app's to dirty.
     cacheDir: paths.viteCache,
     publicDir: path.dirname(paths.public),
+    plugins,
     define: {
       __GEA_APP_INDEX__: JSON.stringify(appIndexFor(ctx, app)),
       __GEA_WEB_DIST_FS_ROOT__: JSON.stringify(paths.dist)
@@ -183,6 +185,22 @@ async function startSimulatorServer({ ctx, app, env, simulatorDir, paths, port, 
   await server.listen()
   const resolved = server.resolvedUrls?.local?.[0] || `http://localhost:${server.config.server.port}/`
   return `${resolved.replace(/\/$/, '')}/?${searchParams(app, view)}`
+}
+
+// gea.webPreload: host folders the app reads at device paths (/sdcard, /nand).
+// The simulator package serves them from their source and the page writes them
+// into the module's FS before main runs; nothing is copied into the build.
+async function webPreloadPlugins(simulatorDir, app, stdout) {
+  const helper = path.join(simulatorDir, 'targets', 'web', 'web-preload.mjs')
+  const declared = [app.manifest?.webPreload, app.manifest?.targets?.web?.preload].some((list) => Array.isArray(list) && list.length > 0)
+  if (!existsSync(helper)) {
+    if (declared) stdout(`warning: ${app.id} declares gea.webPreload, but this @geastack/simulator cannot serve it to the WASM renderer; update @geastack/simulator.`)
+    return []
+  }
+  const { readWebPreload, webPreloadVitePlugin } = await import(pathToFileURL(helper).href)
+  const mounts = readWebPreload(app.manifest, app.root)
+  for (const mount of mounts) stdout(`  preload: ${mount.target} <- ${mount.dir}`)
+  return [webPreloadVitePlugin({ [app.id]: mounts })]
 }
 
 function searchParams(app, view) {
