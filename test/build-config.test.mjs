@@ -111,7 +111,7 @@ test('board-specific DPR overrides platform and app DPR', () => {
 
 test('all migrated example settings are independent of application identity', integration, () => {
   const cases = {
-    'bouncing-balls-jsx': [board, 'esp32-s3-touch-amoled-2.06', 'esp32-s3-touch-amoled-2.41', 'esp32-s3-lilygo-t-display-s3-long'],
+    'bouncing-balls-jsx': [board, 'rp2350-waveshare-touch-amoled-2.41', 'esp32-s3-touch-amoled-2.06', 'esp32-s3-touch-amoled-2.41', 'esp32-s3-lilygo-t-display-s3-long'],
     'bubble-grid': ['esp32-s3-touch-amoled-2.06'],
     'canvas-3d': ['esp32-s3-touch-amoled-2.06'],
     'gea3d-cube': ['esp32-s3-touch-amoled-2.06'],
@@ -137,7 +137,7 @@ test('bouncing balls keeps the qualified 1.8 profile and panel restrictions on o
   assert.equal(result.settings.compiler.generatedCodeOptimization, 'O2')
   assert.equal(result.settings.compiler.numberPrecision, 'float32')
   assert.equal(result.settings.ui.styleStorage, 'shared')
-  assert.deepEqual(result.settings.renderer, { fuseReplayFlush: true, subtreeRevealChecks: false, recordInlinePositions: false, adaptiveCoalescing: true, broadDirtyBounds: true })
+  assert.deepEqual(result.settings.renderer, { bandedUi: false, fuseReplayFlush: true, subtreeRevealChecks: false, recordInlinePositions: false, adaptiveCoalescing: true, broadDirtyBounds: true })
   assert.deepEqual(result.settings.diagnostics, { performanceCounters: false, frameTiming: false })
   const large = resolveBuildConfig({ app: balls, platform: 'esp32', board: 'esp32-s3-touch-amoled-2.41', targetsRoot: integrationTargetsRoot })
   assert.equal(large.settings.display.framebufferStream, 'independent')
@@ -187,7 +187,7 @@ test('bouncing balls declares each identical build choice once, with only differ
   // need the same non-base value (a panel constraint they share) each declare it,
   // so identical choices are checked against the base, not against each other.
   for (const [id, entry] of Object.entries(esp32.boards)) {
-    for (const [group, values] of Object.entries(entry.build)) {
+    for (const [group, values] of Object.entries(entry.build ?? {})) {
       for (const [key, value] of Object.entries(values)) {
         const base = esp32.build[group]?.[key]
         assert.notDeepEqual(value, base, `${group}.${key}=${JSON.stringify(value)} on ${id} repeats the base value`)
