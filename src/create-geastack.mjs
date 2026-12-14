@@ -380,7 +380,7 @@ function packageJson({ appId, displayName, targets, entry, coreDependency, cliDe
     },
     dependencies: {
       ...(sourcePackage.dependencies || {}),
-      '@geajs/core': sourcePackage.dependencies?.['@geajs/core'] || '^1.3.0',
+      '@geajs/core': sourcePackage.dependencies?.['@geajs/core'] || '^1.5.1',
       '@geastack/core': coreDependency,
       '@geastack/cli': cliDependency,
       ...(needsTargetsPackage(targets) ? { '@geastack/targets': sourcePackage.dependencies?.['@geastack/targets'] || targetsDependencyDefault } : {}),
@@ -407,12 +407,12 @@ function needsTargetsPackage(targets) {
 
 // The Windows target ships inside @geastack/windows, resolved from the app's
 // own dependencies by `gea build --target windows`.
-const windowsDependencyDefault = '^0.1.0'
+const windowsDependencyDefault = starterDependencies['@geastack/windows'] || 'latest'
 
 // The macOS, iOS, tvOS and watchOS targets ship inside @geastack/apple,
 // resolved the same way by `gea build --target macos|ios|tvos|watchos`. An app that declares any of
 // them without the package has nothing to build with.
-const appleDependencyDefault = starterDependencies['@geastack/apple'] || '^0.2.9'
+const appleDependencyDefault = starterDependencies['@geastack/apple'] || 'latest'
 
 function indexTsx(displayName) {
   return `import { ReactiveComponent, mount } from '@geastack/core'
