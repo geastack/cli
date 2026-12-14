@@ -3,6 +3,7 @@ import test from 'node:test'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { rp2350RendererDefines } from '../src/rp2350/adapter.mjs'
 import { withRendererFeatureDefines } from '../src/esp32/capabilities.mjs'
 
 test('analyzed apps automatically prune all unused renderer storage, despite size knobs', () => {
@@ -533,4 +534,14 @@ test('compact default fields require a current proof and survive native mutation
     assert.doesNotMatch(withRendererFeatureDefines('GEA_CSS_LINE_HEIGHT=0;GEA_CSS_DISPLAY_EXPLICIT=0',features),/GEA_CSS_(LINE_HEIGHT|DISPLAY_EXPLICIT)=/)
   const native=withNativeCssFeatures({root:'/missing',nativeSources:['missing.cpp']},['css-storage-v1'])
   assert.ok(native.includes('css-line-height')); assert.ok(native.includes('css-display-explicit'))
+})
+
+test('RP2350 applies renderer proofs with the board DPR and leaves video to the target', () => {
+  const build = { defines: ['APP_FLAG=1'], cssDevicePixelRatio: 1.5 }
+  assert.deepEqual(rp2350RendererDefines(build, []), build.defines)
+  const features = [...circleProof(0, 8), 'worker-realms', 'node-video-analysis-v1', 'node-videos']
+  const result = rp2350RendererDefines(build, features)
+  assert.ok(result.includes('GEA_RUNTIME_REALMS=1'))
+  assert.ok(result.includes('GEA_EMBEDDED_CANVAS_CIRCLE_RADIUS_MAX=12'))
+  assert.ok(!result.some(d => d.startsWith('GEA_UI_VIDEO_NODES=')))
 })
