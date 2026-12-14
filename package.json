@@ -1,6 +1,6 @@
 {
   "name": "@geastack/cli",
-  "version": "0.1.147",
+  "version": "0.1.148",
   "description": "Command-line front door for GeaStack apps, targets, and local toolchains.",
   "license": "Apache-2.0",
   "repository": {
@@ -37,20 +37,21 @@
   ],
   "dependencies": {
     "@clack/prompts": "^1.8.0",
-    "@geastack/simulator": "^0.1.22",
-    "@geastack/targets": "^0.2.10",
+    "@geastack/simulator": "^0.1.25",
+    "@geastack/targets": "^0.2.21",
     "picocolors": "^1.1.1",
     "serialport": "^13.0.0"
   },
   "starterDependencies": {
-    "@geastack/core": "^0.1.58",
-    "@geastack/apple": "^0.2.35"
+    "@geastack/core": "^0.1.92",
+    "@geastack/apple": "^0.2.47",
+    "@geastack/windows": "^0.1.17"
   },
   "scripts": {
     "check": "node --check bin/gea.mjs && node --check bin/create-geastack.mjs && find src test packages -name '*.mjs' -print0 | xargs -0 -n1 node --check",
     "test": "node --test"
   },
   "optionalDependencies": {
-    "@geastack/debugger": "^0.1.0"
+    "@geastack/debugger": "^0.1.2"
   }
 }
