@@ -47,6 +47,22 @@ function app(manifest = {}) {
 }
 const resolve = (manifest, other = {}) => resolveBuildConfig({ app: app(manifest), platform: 'esp32', board, targetsRoot, ...other })
 
+test('ESP32 display layer cache is opt-in and a board can override either value', () => {
+  const config = (base, override) => resolve({ targets: { esp32: {
+    display: { present: 'async', ...base },
+    boards: { [board]: { display: override } }
+  } } })
+  const macro = 'GEA_EMBEDDED_DISPLAY_LAYER_CACHE'
+  assert.ok(!config({}, {}).defines.some(d => d.startsWith(macro)))
+  const on = config({ layerCache: false }, { layerCache: true })
+  assert.ok(on.defines.includes(macro + '=1'))
+  assert.equal(on.origins['display.layerCache'], 'gea.targets.esp32.boards.' + board + '.display.layerCache')
+  assert.ok(config({ layerCache: true }, {}).defines.includes(macro + '=1'))
+  assert.ok(config({ layerCache: true }, { layerCache: false }).defines.includes(macro + '=0'))
+  assert.throws(() => config({}, { layerCache: 'false' }), /must be a boolean/)
+  assert.throws(() => config({}, { layerCache: true, present: 'sync' }), /requires display.present/)
+})
+
 test('root, platform and board overrides preserve false, zero and leaf provenance', () => {
   const result = resolve({
     build: { renderer: { fuseReplayFlush: true, subtreeRevealChecks: false } },

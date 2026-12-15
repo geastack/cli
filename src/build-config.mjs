@@ -118,11 +118,16 @@ function boardDefines(raw, where) {
     return `${name}=${typeof value === 'boolean' ? Number(value) : value}`
   })
 }
+function validateLayerCache(display, where) {
+  if (display?.layerCache !== undefined && typeof display.layerCache !== 'boolean')
+    fail(where + '.display.layerCache must be a boolean')
+}
 export function validateBuildManifest(manifest) {
   flatten(manifest.build, 'gea.build')
   for (const [platform, target] of Object.entries(manifest.targets || {})) {
     if (!isObject(target)) continue
     const where = 'gea.targets.' + platform
+    if (platform === 'esp32') validateLayerCache(target.display, where)
     flatten(target.build, where + '.build')
     if (target.cssDevicePixelRatio !== undefined) ratio(target.cssDevicePixelRatio, where + '.cssDevicePixelRatio')
     if (target.boards === undefined) continue
@@ -130,6 +135,7 @@ export function validateBuildManifest(manifest) {
     for (const [id, board] of Object.entries(target.boards)) {
       if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(id) || !isObject(board)) fail(where + '.boards must contain board IDs mapped to objects')
       for (const key of Object.keys(board)) if (!['build', 'cssDevicePixelRatio', 'defines', 'buttons', 'psram', 'flashFreq', 'display', 'sdkconfig'].includes(key)) fail(`Unknown setting ${where}.boards.${id}.${key}`)
+      if (platform === 'esp32') validateLayerCache(board.display, where + '.boards.' + id)
       boardDefines(board.defines, where + '.boards.' + id + '.defines')
       flatten(board.build, where + '.boards.' + id + '.build')
       if (board.cssDevicePixelRatio !== undefined) ratio(board.cssDevicePixelRatio, where + '.boards.' + id + '.cssDevicePixelRatio')
@@ -224,6 +230,21 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
     if (!spec.macro) continue
     const encoded = spec.encode ? spec.encode(value) : typeof value === 'boolean' ? Number(value) : value
     if (encoded !== undefined) managedDefines.push(`${spec.macro}=${encoded}`)
+  }
+  // Resolve the display option here so gea config and firmware builds agree.
+  if (platform === 'esp32') {
+    const layerCache = boardOverride.display?.layerCache ?? target.display?.layerCache
+    if (layerCache !== undefined) {
+      const key = 'display.layerCache'
+      const macro = 'GEA_EMBEDDED_DISPLAY_LAYER_CACHE'
+      if (defines.some(d => d.startsWith(macro + '='))) fail(macro + ' conflicts with display.layerCache')
+      if (layerCache && (boardOverride.display?.present ?? target.display?.present) !== 'async')
+        fail('display.layerCache requires display.present to be async')
+      flat[key] = layerCache
+      origins[key] = boardOverride.display?.layerCache !== undefined
+        ? 'gea.targets.esp32.boards.' + board + '.' + key : 'gea.targets.esp32.' + key
+      managedDefines.push(macro + '=' + Number(layerCache))
+    }
   }
   const inferred = inferRuntime(app, platform, capabilities, boardConfig.inference || platformConfig.inference)
   if ((boardConfig.inference || platformConfig.inference)?.canvasOnly) {
