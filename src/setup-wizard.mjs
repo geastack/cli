@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { knownBoards } from './board-catalog.mjs'
+import { setupBoards } from './boards/targets.mjs'
 import { boardConfigWritePath, loadBoardConfig } from './boards/config.mjs'
 import { discoverBoards, probeSerialDevice } from './commands/boards.mjs'
 import { discoverApps, findCurrentApp, resolveRequestedApp, targetEnabledForApp } from './manifest.mjs'
@@ -48,7 +48,7 @@ export async function runSetupWizard(ctx, parsed, io) {
         {
           value: 'known',
           label: 'Known supported board',
-          description: 'Fast path for Waveshare and other boards GeaStack already knows.'
+          description: 'Choose a board from the installed target package.'
         },
         {
           value: 'custom',
@@ -114,19 +114,20 @@ export async function runSetupWizard(ctx, parsed, io) {
 
 async function setupKnownBoard(ctx, parsed, io, prompt) {
   renderStep(io, 'Board', ['Pick a board GeaStack can already flash.'])
+  const boards = setupBoards(ctx)
   const boardId = await choose(prompt, {
     message: 'Which board do you have?',
-    choices: knownBoards.map((board) => ({
+    choices: boards.map((board) => ({
       value: board.id,
       label: board.label,
       description: boardDescription(board)
     })),
-    defaultValue: knownBoards[0].id,
+    defaultValue: boards[0].id,
     back: true
   })
   if (boardId === BACK) return BACK
 
-  const board = knownBoards.find((candidate) => candidate.id === boardId)
+  const board = boards.find((candidate) => candidate.id === boardId)
   if (!board) fail(`Unknown board selection '${boardId}'.`, ExitCode.usage)
 
   renderStep(io, 'Identity', ['Give this physical board a short local alias.'])
@@ -358,7 +359,7 @@ function boardDescription(board) {
     board.mcu,
     board.capabilities?.display,
     board.capabilities?.wireless?.length ? board.capabilities.wireless.join('/') : '',
-    board.target
+    board.target !== board.label ? board.target : ''
   ].filter(Boolean)
   return parts.join(' - ')
 }

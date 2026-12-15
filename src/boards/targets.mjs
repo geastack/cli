@@ -43,6 +43,24 @@ export function requireTargets(ctx) {
   return targets
 }
 
+// The installed registry owns both target availability and presentation.
+// Older releases have no board metadata. Keep their targets selectable by ID.
+export function setupBoards(ctx) {
+  const boards = Object.values(requireTargets(ctx))
+    .filter(target => !target.composable && target.board !== false && target.targetDir)
+    .map(({ id, adapter, board }) => ({
+      id: board?.id ?? id,
+      label: board?.label ?? id,
+      alias: board?.alias ?? id,
+      mcu: board?.mcu,
+      capabilities: board?.capabilities,
+      target: id,
+      adapter
+    }))
+  if (!boards.length) fail('No selectable boards in the installed target package.', ExitCode.missingDependency)
+  return boards
+}
+
 function packageDirFor(ctx, packageName) {
   for (const field of Object.keys(ctx)) {
     if (typeof ctx.packageName === 'function' && ctx.packageName(field) === packageName) return ctx[field]
