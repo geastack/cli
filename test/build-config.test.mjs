@@ -56,6 +56,7 @@ test('ESP32 display layer cache is opt-in and a board can override either value'
   assert.ok(!config({}, {}).defines.some(d => d.startsWith(macro)))
   const on = config({ layerCache: false }, { layerCache: true })
   assert.ok(on.defines.includes(macro + '=1'))
+  assert.match(renderBuildCmake(on), /GEA_BUILD_DISPLAY_LAYER_CACHE "1"/)
   assert.equal(on.origins['display.layerCache'], 'gea.targets.esp32.boards.' + board + '.display.layerCache')
   assert.ok(config({ layerCache: true }, {}).defines.includes(macro + '=1'))
   assert.ok(config({ layerCache: true }, { layerCache: false }).defines.includes(macro + '=0'))
