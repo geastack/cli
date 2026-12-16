@@ -651,7 +651,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   // Console-created native nodes require the retained runtime even when the
   // app's original source could use the direct-canvas specialization.
   const buildCapabilities = env.GEA_NATIVE_DEBUGGER === '1' ? { ...capabilities, features: capabilities.features.filter(f => !f.startsWith('runtime-analysis-')) } : capabilities
-  const resolvedBuild = resolveBuildConfig({ app: env.GEA_NATIVE_DEBUGGER === '1' ? appForNativeDebugger(app, 'esp32') : app, platform: 'esp32', board: selection.target, targetBase: selection.targetBase, targetsRoot: ctx.targetsRoot, env, capabilities: buildCapabilities })
+  const resolvedBuild = resolveBuildConfig({ app: env.GEA_NATIVE_DEBUGGER === '1' ? appForNativeDebugger(app, 'esp32') : app, platform: 'esp32', board: selection.target, targetBase: selection.targetBase, targetDefinition: selection.targetDefinition, targetsRoot: ctx.targetsRoot, env, capabilities: buildCapabilities })
   const idfTarget = selection.idfTarget || 'esp32s3'
   const buildDir = esp32BuildDir(ctx, selection, app?.id, env)
   // Everything CMake is told about -- its binary directory and the files the
@@ -764,7 +764,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
     boardPartitionCsv = generated.partitionCsv
     boardConsole = generated.target.console
     boardPsram = generated.target.psram
-    if (boardPsram && appEsp32Config?.psram) boardPsram = { ...boardPsram, ...appEsp32Config.psram }
+    if (appEsp32Config?.psram) boardPsram = { ...boardPsram, ...appEsp32Config.psram }
     const display = generated.target.chips?.display
     boardRgbPanel = display?.interface === 'rgb' ? { restartInVsync: display.restartInVsync !== false } : false
     boardWireless = generated.target.wireless

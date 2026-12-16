@@ -6,7 +6,7 @@ import test from 'node:test'
 
 import { UsbDevice, WifiDevice, chooseTransport } from '../src/device/device.mjs'
 import { crc32, decodeRgb565Raw, decodeRgb565Rle, encodePng, nonblackRatio } from '../src/device/image.mjs'
-import { SerialDevice, geadev, geadevFragment, parseKeyValues } from '../src/device/serial.mjs'
+import { SerialDevice, geadev, geadevFragment, parseKeyValues, resyncConsole } from '../src/device/serial.mjs'
 import { fetchScreenshot, otaBaseUrl, otaUpload, setHighBrightnessMode, tailLogs } from '../src/device/wifi.mjs'
 
 function rgb565(r, g, b) {
@@ -397,6 +397,74 @@ function otaBoard({ staleLoop = false, staleMs = 30, queued = '', lateStale = ''
   }
   return { port, board }
 }
+
+test('USB monitor handoff ignores trailing logs and waits for the old app to disconnect', async () => {
+  const { port } = otaBoard()
+  const serial = new SerialDevice(port, { path: '/dev/fake' })
+  const detached = serial.waitForDisconnect(1000)
+  port.emit('data', Buffer.from('final frame\n'))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(serial.waiters.length, 1)
+  port.emit('close')
+  assert.equal(await detached, true)
+  assert.equal(await serial.waitForDisconnect(0), true)
+  assert.equal(serial.waiters.length, 0)
+  const connected = new SerialDevice(otaBoard().port, { path: '/dev/connected' })
+  assert.equal(await connected.waitForDisconnect(10), false)
+  assert.equal(connected.waiters.length, 0)
+})
+
+test('USB resync accepts a delayed matching PONG without writing during the quiet period', async () => {
+  const writes = []
+  const messages = []
+  const replies = []
+  const device = {
+    async writeRaw(data) { writes.push(data.toString()) },
+    async drainInput() {},
+    async writeLine(line) {
+      writes.push(line)
+      const nonce = line.split(' ').at(-1)
+      replies.push(null, 'GEADEV:PONG nonce=old', 'GEADEV:PONGX', 'log line', `GEADEV:PONG nonce=${nonce} slot=ota_0`)
+    },
+    async readLine() { return replies.shift() ?? null },
+  }
+  const pong = await resyncConsole(device, { timeoutMs: 500, stderr: (s) => messages.push(s) })
+  assert.equal(writes.length, 2)
+  assert.equal(parseKeyValues(pong).nonce, writes[1].split(' ').at(-1))
+  assert.equal(messages.length, 1)
+  assert.doesNotMatch(messages[0], /still inside/i)
+})
+
+test('USB in-app install reopens a lost console once before issuing OTA', async () => {
+  const first = otaBoard()
+  const next = otaBoard()
+  const initial = new SerialDevice(first.port, { path: '/dev/previous' })
+  const current = new SerialDevice(next.port, { path: '/dev/current' })
+  let reopens = 0
+  first.port.write = (data, cb) => {
+    if (data.toString().startsWith('GEADEV PING')) first.port.emit('close')
+    cb()
+  }
+  const image = Buffer.alloc(800, 0x45)
+  await geadev.otaUpdate(initial, image, { reconnect: async () => { reopens++; return current } })
+  assert.equal(reopens, 1)
+  assert.deepEqual(next.board.installed, image)
+  assert.equal(next.board.commands.filter((c) => c.startsWith('GEADEV OTA')).length, 1)
+})
+
+test('USB in-app install never reopens a lost console after sending OTA', async () => {
+  const { port, board } = otaBoard()
+  const serial = new SerialDevice(port, { path: '/dev/fake' })
+  const write = port.write
+  port.write = (data, cb) => {
+    if (board.commands.some((c) => c.startsWith('GEADEV OTA'))) port.emit('close')
+    else write(data, cb)
+  }
+  let reopens = 0
+  await assert.rejects(geadev.otaUpdate(serial, Buffer.alloc(800), { reconnect: async () => { reopens++ } }), /closed during write/)
+  assert.equal(reopens, 0)
+  assert.equal(board.installed, null)
+})
 
 test('USB in-app install survives an interrupted earlier transfer: stale loop and queued ERR line', async () => {
   const { port, board } = otaBoard({ staleLoop: true, queued: 'GEADEV:OTA ERR transfer-failed got=5224305\n' })

@@ -166,7 +166,7 @@ function legacyValue(key, literal) {
   }
   fail(`Invalid legacy define for ${key}; use its typed package.json build setting`)
 }
-export function resolveBuildConfig({ app, platform, board = '', targetsRoot = '', targetBase = '', env = {}, capabilities }) {
+export function resolveBuildConfig({ app, platform, board = '', targetsRoot = '', targetBase = '', targetDefinition = '', env = {}, capabilities }) {
   assertNoBuildEnvironment(env)
   const manifest = app?.manifest || {}
   validateBuildManifest(manifest)
@@ -193,6 +193,23 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
     }
   }
   apply(platformConfig.defaults, 'platform defaults')
+  // Composed boards inherit their base's memory wiring unless they supply
+  // a mode. Read the same board definition for inspection and compilation.
+  let panelInterface
+  if (supported.has('renderer.bandedUi')) {
+    const registry = path.join(targetsRoot, 'targets.json')
+    const entry = targetsRoot && fs.existsSync(registry) ? JSON.parse(fs.readFileSync(registry, 'utf8'))[board] : null
+    const file = targetDefinition || (entry?.definition && path.resolve(targetsRoot, entry.definition))
+    const definition = file ? JSON.parse(fs.readFileSync(file, 'utf8')) : null
+    panelInterface = definition?.chips?.display?.interface
+    const wiring = definition?.psram ?? entry?.psram ?? boardConfig.psram
+    const override = manifest.targets?.[platform]?.boards?.[board]?.psram
+    const mode = override?.mode ?? wiring?.mode
+    if (mode || typeof wiring === 'boolean') {
+      flat['renderer.bandedUi'] = mode ? mode === 'none' : !wiring
+      origins['renderer.bandedUi'] = override?.mode ? 'board override.psram.mode' : 'target PSRAM'
+    }
+  }
   apply(boardConfig.defaults, 'board defaults')
   const target = isObject(manifest.targets?.[platform]) ? manifest.targets[platform] : {}
   const boardOverride = target.boards?.[board] || {}
@@ -248,6 +265,13 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
     }
   }
   const inferred = inferRuntime(app, platform, capabilities, boardConfig.inference || platformConfig.inference)
+  if (flat['renderer.bandedUi']) {
+    if (panelInterface && panelInterface !== 'qspi')
+      fail('renderer.bandedUi requires a controller with display RAM. ' + panelInterface + ' scanout requires a framebuffer.')
+    if (inferred.runtime.mode === 'canvas' || flat['display.layerCache'] ||
+        defines.includes('GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE=1'))
+      fail('renderer.bandedUi cannot use direct Canvas, a layer cache or framebuffer rotation. Disable bandedUi or remove the incompatible option.')
+  }
   if ((boardConfig.inference || platformConfig.inference)?.canvasOnly) {
     managedDefines.push(`GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT=${Number(inferred.runtime.mode === 'canvas')}`)
     if (platform === 'esp32' && inferred.runtime.mode === 'canvas' && !managedDefines.some(d => d.startsWith('GEA_EMBEDDED_WIFI_DISABLED='))) managedDefines.push('GEA_EMBEDDED_WIFI_DISABLED=1')

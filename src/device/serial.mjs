@@ -275,6 +275,18 @@ export class SerialDevice {
     }
   }
 
+  // The old application can log for a short time after acknowledging OTA.
+  // Only a port lifecycle event marks its USB connection as gone.
+  async waitForDisconnect(timeoutMs) {
+    const deadline = Date.now() + timeoutMs
+    while (!this.closed && !this.error) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return false
+      await this.waitForData(remaining)
+    }
+    return true
+  }
+
   async command(line, prefixes, timeoutMs = 5000, signal) {
     await this.writeLine(line)
     const deadline = Date.now() + timeoutMs
@@ -578,16 +590,31 @@ export const geadev = {
   // console first, streams only after a READY for this size, and takes as its
   // result only a reply that can belong to this transfer. A failed attempt is
   // retried once after another resync.
-  async otaUpdate(d, source, { timeoutMs = 120000, stderr = () => {}, attempts = 2 } = {}) {
+  async otaUpdate(d, source, { timeoutMs = 120000, stderr = () => {}, attempts = 2, reconnect } = {}) {
     const data = Buffer.isBuffer(source) ? source : readFileSync(source)
     const crc = crc32(data)
     for (let attempt = 1; ; attempt++) {
       try {
+        await resyncConsole(d, { stderr })
+      } catch (error) {
+        // A CDC reset invalidates the descriptor. Only reopen during the
+        // initial handshake, before we have issued an OTA command. After a
+        // transfer, losing the port can mean a reboot into the new slot.
+        if (attempt === 1 && reconnect && (d.closed || d.error)) {
+          stderr('  USB disconnected before the update. Waiting for the same board to reconnect...')
+          d = await reconnect()
+          await resyncConsole(d, { stderr })
+        } else {
+          // Once an app has answered, an unsuccessful retry must never
+          // send a partly updated board to the ROM downloader.
+          if (attempt > 1 && error.noApp) throw new Error('USB app stopped answering after a failed transfer', { cause: error })
+          throw error
+        }
+      }
+      try {
         return await otaAttempt(d, data, crc, { timeoutMs, stderr })
       } catch (error) {
-        // uploaded: the image went out and the board may be restarting into it;
-        // noApp: nothing answers the console. Neither is helped by a retry here.
-        if (error.uploaded || error.noApp || attempt >= attempts) throw error
+        if (error.uploaded || d.closed || d.error || attempt >= attempts) throw error
         stderr(`  in-app install attempt ${attempt} failed (${error.message}); resyncing the console and retrying`)
       }
     }
@@ -624,10 +651,9 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // line-too-long), drops whatever output was queued before the port opened, and
 // waits for a PONG to a fresh ping. Firmware that echoes `nonce=` is matched
 // exactly; older firmware's PONG carries none and any PONG after the drain is
-// taken. A board that stays silent is most likely still inside an earlier
-// OTA/PUSH receive loop that took the ping as payload: it gives up after a
-// silence (~3 s on current firmware, ~10 s on older), so stay silent that long
-// and ping again.
+// taken. If an earlier OTA/PUSH loop swallowed the ping as payload, it
+// needs silence to time out (~3 s on current firmware, ~10 s on older).
+// A busy app can also answer late. Keep listening for the same nonce.
 export async function resyncConsole(d, { timeoutMs = 35000, pingTimeoutMs = 2500, quietMs = 12000, stderr = () => {} } = {}) {
   const deadline = Date.now() + timeoutMs
   let waited = false
@@ -636,27 +662,26 @@ export async function resyncConsole(d, { timeoutMs = 35000, pingTimeoutMs = 2500
     await d.drainInput(150, 1500)
     const nonce = randomBytes(4).toString('hex')
     await d.writeLine(`GEADEV PING ${nonce}`)
-    let transferEnded = false
-    const pong = await readFrame(d, Math.min(pingTimeoutMs, Math.max(0, deadline - Date.now())), (frame) => {
-      if (transferEndPattern.test(frame)) transferEnded = true
-      if (!frame.startsWith('GEADEV:PONG')) return false
+    const reply = (frame) => {
+      if (transferEndPattern.test(frame)) return true
+      if (!/^GEADEV:PONG(?:\s|$)/.test(frame)) return false
       const echoed = parseKeyValues(frame).nonce
       return echoed === undefined || echoed === nonce
-    })
-    if (pong) {
+    }
+    const listen = (ms) => readFrame(d, Math.min(ms, deadline - Date.now()), reply)
+    let frame = await listen(pingTimeoutMs)
+    if (!frame && Date.now() < deadline) {
+      if (!waited) stderr('  waiting for a USB ping reply or the end of an earlier transfer...')
+      waited = true
+      // Sending another byte here would restart a receive loop's timeout.
+      frame = await listen(quietMs)
+    }
+    if (frame && !transferEndPattern.test(frame)) {
       // A PONG to a ping swallowed earlier can trail this one; drop it.
       await d.drainInput(100, 500)
-      return pong
+      return frame
     }
-    if (Date.now() >= deadline) break
-    // The dead transfer gave up while we waited for the PONG: ping again now.
-    if (transferEnded) continue
-    if (!waited) stderr('  the board is still inside an interrupted transfer; waiting for it to give up...')
-    waited = true
-    // Send nothing: every byte restarts the dead transfer's silence timer. Its
-    // closing ERR line means the command loop is back.
-    await readFrame(d, Math.min(quietMs, Math.max(0, deadline - Date.now())), (frame) => transferEndPattern.test(frame))
-    await sleep(200)
+    // A closing ERR means the command loop is back. Ping again immediately.
   }
   const error = new Error('no running gea app answered GEADEV PING on USB')
   error.noApp = true
@@ -693,7 +718,6 @@ function otaErrorIsOurs(frame, { size, crc, streamed }) {
 
 async function otaAttempt(d, data, crc, { timeoutMs, stderr }) {
   const size = data.length
-  await resyncConsole(d, { stderr })
   await d.writeLine(`GEADEV OTA ${size} ${crc}`)
   const readyDeadline = Date.now() + 15000
   let ready = null

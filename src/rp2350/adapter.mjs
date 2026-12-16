@@ -7,6 +7,7 @@ import path from 'node:path'
 import { attachedSelectionSerial, resolvePicotoolSelection } from '../boards/usb.mjs'
 import { CliError, ExitCode, fail } from '../errors.mjs'
 import { resolveAppCapabilities, withRendererFeatureDefines } from '../esp32/capabilities.mjs'
+import { dependencyGeatscPlugins } from '../geatsc-plugins.mjs'
 import { appCmakeMeta } from '../manifest.mjs'
 import { formatCommand } from '../run.mjs'
 import { findOnPath } from '../toolchain.mjs'
@@ -132,6 +133,11 @@ export function buildRp2350({ ctx, selection, app = null, env, dryRun = false, s
   if (app) {
     const meta = appCmakeMeta(ctx, app)
     configure.push(`-DGEA_EMBEDDED_APP=${app.id}`, `-DGEA_EMBEDDED_APP_META=${meta}`)
+    const plugins = new Set([
+      ...app.compilerPlugins.map((plugin) => path.join(app.root, plugin)),
+      ...dependencyGeatscPlugins(app.root).map((plugin) => plugin.file)
+    ])
+    configure.push(`-DGEA_EMBEDDED_APP_GEATSC_PLUGINS=${[...plugins].join(';')}`)
     buildEnv.GEA_EMBEDDED_APP = app.id
     buildEnv.GEA_EMBEDDED_APP_META = meta
   }
