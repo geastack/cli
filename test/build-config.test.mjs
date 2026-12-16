@@ -33,7 +33,7 @@ writeJson(path.join(targetsRoot, 'build-config.json'), {
   },
   boards: {
     'esp32-s3-touch-amoled-1.8': base,
-    'esp32-s3-touch-amoled-2.06': { ...base, inference: { canvasOnly: true }, supported: [...base.supported, 'display.flushPoolBytes'] },
+    'esp32-s3-touch-amoled-2.06': { ...base, psram: true, inference: { canvasOnly: true }, supported: [...base.supported, 'display.flushPoolBytes'] },
     'esp32-s3-touch-amoled-2.41': { ...base, constraints: { 'display.framebufferStream': ['independent'] } },
     'esp32-s3-lilygo-t-display-s3-long': { ...base, constraints: { 'renderer.fuseReplayFlush': [false] } }
   }
@@ -154,7 +154,7 @@ test('bouncing balls keeps the qualified 1.8 profile and panel restrictions on o
   assert.equal(result.settings.compiler.generatedCodeOptimization, 'O2')
   assert.equal(result.settings.compiler.numberPrecision, 'float32')
   assert.equal(result.settings.ui.styleStorage, 'shared')
-  assert.deepEqual(result.settings.renderer, { bandedUi: false, fuseReplayFlush: true, subtreeRevealChecks: false, recordInlinePositions: false, adaptiveCoalescing: true, broadDirtyBounds: true })
+  assert.deepEqual(result.settings.renderer, { framebuffer: 'full', fuseReplayFlush: true, subtreeRevealChecks: false, recordInlinePositions: false, adaptiveCoalescing: true, broadDirtyBounds: true })
   assert.deepEqual(result.settings.diagnostics, { performanceCounters: false, frameTiming: false })
   const large = resolveBuildConfig({ app: balls, platform: 'esp32', board: 'esp32-s3-touch-amoled-2.41', targetsRoot: integrationTargetsRoot })
   assert.equal(large.settings.display.framebufferStream, 'independent')
@@ -310,6 +310,7 @@ test('canvas runtime selection is a derived fact, never an app option', () => {
   assert.throws(() => resolve({}, { env: { GEA_WEB_DIRECT_CANVAS: '1' } }), /inferred/)
   const options = { board: 'esp32-s3-touch-amoled-2.06', capabilities: canvasProof }
   const direct = resolve({}, options)
+  assert.throws(() => resolve({ build: { renderer: { framebuffer: 'none' } } }, options), /direct Canvas/)
   assert.equal(direct.inferred.runtime.mode, 'canvas')
   assert.ok(direct.managedDefines.includes('GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT=1'))
   assert.match(renderBuildCmake(direct), /set\(GEA_APP_CANVAS_ONLY "1"\)/)
@@ -361,11 +362,49 @@ test('board native defines replace root values only for the selected target', ()
   }
 })
 
-test('banded rendering is an app manifest opt-in', () => {
+test('deprecated bandedUi preserves both choices and warns only for authored aliases', t => {
+  const warn = t.mock.method(console, 'warn', () => {})
   for (const enabled of [false, true]) {
+    const mode = enabled ? 'none' : 'full'
     const result = resolve({ build: { renderer: { bandedUi: enabled } } })
-    assert.equal(result.settings.renderer.bandedUi, enabled)
+    assert.equal(result.settings.renderer.framebuffer, mode)
+    assert.deepEqual(result.managedDefines, resolve({ build: { renderer: { framebuffer: mode } } }).managedDefines)
     assert.ok(result.defines.includes(`GEA_EMBEDDED_DISPLAY_BANDED_UI=${Number(enabled)}`))
+    assert.equal(resolve({ defines: { GEA_EMBEDDED_DISPLAY_BANDED_UI: Number(enabled) } }).settings.renderer.framebuffer, mode)
   }
+  assert.equal(warn.mock.calls.length, 2)
+  assert.match(warn.mock.calls[0].arguments[0], /deprecated.*full/)
   assert.throws(() => resolve({ build: { renderer: { bandedUi: 1 } } }), /boolean/)
+  assert.throws(() => resolve({ build: { renderer: { framebuffer: true } } }), /full.*none.*auto/)
+  assert.throws(() => resolve({ build: { renderer: { framebuffer: 'auto', bandedUi: true } } }), /both/)
+})
+
+test('PSRAM wiring selects banded rendering before explicit renderer overrides', () => {
+  const targetDefinition = path.join(targetsRoot, 'test-panel.json')
+  const config = (mode, manifest = {}, iface = 'qspi') => {
+    writeJson(targetDefinition, { psram: { mode }, chips: { display: { interface: iface } } })
+    return resolve(manifest, { targetDefinition }).settings.renderer.framebuffer
+  }
+  assert.equal(config('none'), 'none')
+  assert.equal(config('octal'), 'full')
+  assert.equal(config('quad'), 'full')
+  assert.equal(config('none', { build: { renderer: { framebuffer: 'full' } },
+    targets: { esp32: { boards: { [board]: { build: { renderer: { framebuffer: 'auto' } } } } } } }), 'none')
+  assert.equal(config('none', { build: { renderer: { framebuffer: 'full' } } }), 'full')
+  assert.equal(config('octal', { targets: { esp32: { psram: { mode: 'NONE' } } } }), 'none')
+  assert.equal(config('none', { targets: { esp32: { psram: { mode: 'none' },
+    boards: { [board]: { psram: { mode: 'quad' } } } } } }), 'full')
+  assert.throws(() => config('none', {}, 'rgb'), /scanout requires a framebuffer/)
+  assert.throws(() => config('invalid'), /psram.mode/)
+})
+
+test('fixed boards derive banded defaults from hardware without a board-specific renderer rule', () => {
+  const root = path.join(targetsRoot, 'fixed-test')
+  writeJson(path.join(root, 'build-config.json'), { platforms: { esp32: base, rp2350: base } })
+  writeJson(path.join(root, 'targets.json'), { [board]: { targetPath: '.' }, pico: { psram: false } })
+  for (const enabled of [true, false]) {
+    fs.writeFileSync(path.join(root, 'sdkconfig.defaults'), enabled ? 'CONFIG_SPIRAM=y\n' : '# CONFIG_SPIRAM is not set\n')
+    assert.equal(resolve({}, { targetsRoot: root }).settings.renderer.framebuffer, enabled ? 'full' : 'none')
+  }
+  assert.equal(resolve({}, { targetsRoot: root, platform: 'rp2350', board: 'pico' }).settings.renderer.framebuffer, 'none')
 })

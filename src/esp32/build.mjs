@@ -1,7 +1,7 @@
 import { debugFps } from '../debug-fps.mjs'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appForNativeDebugger, resolveBuildConfig, writeBuildConfig } from '../build-config.mjs'
+import { appForNativeDebugger, normalizePsramMode, resolveBuildConfig, writeBuildConfig } from '../build-config.mjs'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -764,7 +764,10 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
     boardPartitionCsv = generated.partitionCsv
     boardConsole = generated.target.console
     boardPsram = generated.target.psram
-    if (appEsp32Config?.psram) boardPsram = { ...boardPsram, ...appEsp32Config.psram }
+    if (appEsp32Config?.psram && (boardPsram || appEsp32Config.psram.mode != null)) {
+      boardPsram = { ...boardPsram, ...appEsp32Config.psram }
+      boardPsram.mode = normalizePsramMode(boardPsram.mode)
+    }
     const display = generated.target.chips?.display
     boardRgbPanel = display?.interface === 'rgb' ? { restartInVsync: display.restartInVsync !== false } : false
     boardWireless = generated.target.wireless

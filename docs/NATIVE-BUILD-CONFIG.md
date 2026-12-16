@@ -119,7 +119,8 @@ effective build choices unchanged.
 | compiler.allowAny | boolean; default false |
 | ui.styleStorage | inline or shared; the existing default remains inline |
 | ui.layoutCacheSlots | positive integer; ESP32 and RP2350; the engine default is 1 there (4 on desktop); boxes the layout engine remembers per node within a pass (8 bytes of RAM per node each); more slots skip repeated subtree layout in deep flex trees |
-| renderer.bandedUi | boolean; default false; app opt-in for DMA band rendering on ESP32 and RP2350 |
+| renderer.framebuffer | `"auto"` (default) selects `"full"` with PSRAM and `"none"` without it. On supported ESP32 and RP2350 panels, `"none"` streams retained UI and screenshots in strips without allocating a framebuffer. Direct Canvas, CSS blur, layer caching and software rotation require `"full"`. |
+| renderer.bandedUi | Deprecated boolean alias. `true` selects `"none"` and `false` selects `"full"`. Use only one spelling per configuration level. |
 | renderer.fuseReplayFlush | boolean |
 | renderer.subtreeRevealChecks | boolean; keep true when content can move into view from outside a recorded clip |
 | renderer.recordInlinePositions | boolean; false requires the app to refresh positions through its reactive updates |

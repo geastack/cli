@@ -21,7 +21,8 @@ export const buildOptions = {
   'compiler.numberPrecision': { values: ['float64', 'float32'], macro: 'GEA_NUMBER_FLOAT', encode: v => v === 'float32' ? 1 : undefined },
   'ui.styleStorage': { values: ['inline', 'shared'], macro: 'GEA_EMBEDDED_SHARED_STYLES', encode: v => Number(v === 'shared') },
   'ui.layoutCacheSlots': { type: 'integer', min: 1, macro: 'GEA_LAYOUT_MEMO_SLOTS' },
-  'renderer.bandedUi': { type: 'boolean', macro: 'GEA_EMBEDDED_DISPLAY_BANDED_UI' },
+  'renderer.bandedUi': { type: 'boolean', deprecated: true },
+  'renderer.framebuffer': { values: ['full', 'none', 'auto'], macro: 'GEA_EMBEDDED_DISPLAY_BANDED_UI', encode: v => v === 'auto' ? undefined : Number(v === 'none') },
   'renderer.fuseReplayFlush': { boardScoped: true, type: 'boolean', macro: 'GEA_EMBEDDED_DISPLAY_FUSE_REPLAY_FLUSH' },
   'renderer.subtreeRevealChecks': { type: 'boolean', macro: 'GEA_EMBEDDED_SUBTREE_REVEAL_CHECK' },
   'renderer.recordInlinePositions': { type: 'boolean', macro: 'GEA_EMBEDDED_SKIP_POSITION_INLINE_RECORD', encode: v => Number(!v) },
@@ -99,7 +100,10 @@ function flatten(raw, where) {
         : typeof value !== spec.type) {
         fail(`${where}.${key} must be ${spec.values?.join(' | ') || (spec.type === 'integer' ? 'a non-negative safe integer' : spec.type)}`)
       }
-      out[key] = value
+      if (key === 'renderer.bandedUi') {
+        if ('framebuffer' in fields) fail(where + '.renderer cannot specify both framebuffer and deprecated bandedUi')
+        out['renderer.framebuffer'] = value ? 'none' : 'full'
+      } else out[key] = value
     }
   }
   return out
@@ -166,6 +170,13 @@ function legacyValue(key, literal) {
   }
   fail(`Invalid legacy define for ${key}; use its typed package.json build setting`)
 }
+export function normalizePsramMode(value) {
+  if (value == null) return ''
+  const mode = String(value).trim().toLowerCase()
+  if (!['octal', 'quad', 'none', 'in-package'].includes(mode)) fail('Invalid psram.mode ' + value)
+  return mode
+}
+
 export function resolveBuildConfig({ app, platform, board = '', targetsRoot = '', targetBase = '', targetDefinition = '', env = {}, capabilities }) {
   assertNoBuildEnvironment(env)
   const manifest = app?.manifest || {}
@@ -175,6 +186,7 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
   const boardConfig = catalog.boards?.[board] || catalog.boards?.[targetBase] || {}
   const platformConfig = catalog.platforms?.[platform] || {}
   const supported = new Set([...(platformConfig.supported || []), ...(boardConfig.supported || [])])
+  if (supported.has('renderer.bandedUi')) supported.add('renderer.framebuffer')
   const flat = {}, origins = {}, inapplicable = {}, explicit = new Set()
   const apply = (raw, origin, user = false, base = false) => {
     for (const [key, value] of Object.entries(flatten(raw, origin))) {
@@ -188,29 +200,45 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
         }
         fail(`${origin}.${key} is not supported by ${board || platform}; it would have no effect`)
       }
-      flat[key] = value; origins[key] = origin + '.' + key
+      const alias = key === 'renderer.framebuffer' && raw.renderer.bandedUi !== undefined
+      if (user && alias) console.warn(`${origin}.renderer.bandedUi is deprecated. Use renderer.framebuffer = "${value}" instead.`)
+      flat[key] = value
+      origins[key] = origin + '.' + (alias ? 'renderer.bandedUi' : key)
       if (user) explicit.add(key)
     }
   }
   apply(platformConfig.defaults, 'platform defaults')
+  apply(boardConfig.defaults, 'board defaults')
   // Composed boards inherit their base's memory wiring unless they supply
   // a mode. Read the same board definition for inspection and compilation.
   let panelInterface
-  if (supported.has('renderer.bandedUi')) {
+  let automaticFramebuffer = 'full'
+  if (supported.has('renderer.framebuffer')) {
     const registry = path.join(targetsRoot, 'targets.json')
     const entry = targetsRoot && fs.existsSync(registry) ? JSON.parse(fs.readFileSync(registry, 'utf8'))[board] : null
     const file = targetDefinition || (entry?.definition && path.resolve(targetsRoot, entry.definition))
     const definition = file ? JSON.parse(fs.readFileSync(file, 'utf8')) : null
     panelInterface = definition?.chips?.display?.interface
-    const wiring = definition?.psram ?? entry?.psram ?? boardConfig.psram
-    const override = manifest.targets?.[platform]?.boards?.[board]?.psram
-    const mode = override?.mode ?? wiring?.mode
-    if (mode || typeof wiring === 'boolean') {
-      flat['renderer.bandedUi'] = mode ? mode === 'none' : !wiring
-      origins['renderer.bandedUi'] = override?.mode ? 'board override.psram.mode' : 'target PSRAM'
+    let wiring = definition?.psram ?? entry?.psram ?? boardConfig.psram
+    // Fixed ESP-IDF targets describe their external memory in sdkconfig.defaults.
+    // Avoid duplicating that hardware fact in the renderer catalog.
+    if (platform === 'esp32' && entry?.targetPath && wiring == null) {
+      const defaults = path.resolve(targetsRoot, entry.targetPath, 'sdkconfig.defaults')
+      if (fs.existsSync(defaults)) {
+        const sdk = fs.readFileSync(defaults, 'utf8')
+        wiring = /^CONFIG_SPIRAM=y\s*$/m.test(sdk)
+      }
+    }
+    const settings = manifest.targets?.[platform]
+    const override = settings?.boards?.[board]?.psram?.mode ?? settings?.psram?.mode
+    const mode = normalizePsramMode(override ?? wiring?.mode)
+    if (mode === 'none' || (!mode && wiring === false)) automaticFramebuffer = 'none'
+    // Older catalogs supplied a fixed boolean default before memory detection.
+    if (!flat['renderer.framebuffer'] || origins['renderer.framebuffer'].endsWith('.bandedUi')) {
+      flat['renderer.framebuffer'] = 'auto'
+      origins['renderer.framebuffer'] = 'automatic PSRAM selection'
     }
   }
-  apply(boardConfig.defaults, 'board defaults')
   const target = isObject(manifest.targets?.[platform]) ? manifest.targets[platform] : {}
   const boardOverride = target.boards?.[board] || {}
   apply(manifest.build, 'gea.build', true, true)
@@ -233,6 +261,7 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
     flat[key] = legacyValue(key, rest.length ? rest.join('=') : '1')
     origins[key] = 'gea.defines.' + name + ' (legacy)'
   }
+  if (flat['renderer.framebuffer'] === 'auto') flat['renderer.framebuffer'] = automaticFramebuffer
   for (const [key, allowed] of Object.entries(boardConfig.constraints || {})) {
     if (flat[key] !== undefined && !allowed.includes(flat[key])) fail(`${board} requires ${key} to be ${allowed.join(' | ')}`)
   }
@@ -265,12 +294,12 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
     }
   }
   const inferred = inferRuntime(app, platform, capabilities, boardConfig.inference || platformConfig.inference)
-  if (flat['renderer.bandedUi']) {
+  if (flat['renderer.framebuffer'] === 'none') {
     if (panelInterface && panelInterface !== 'qspi')
-      fail('renderer.bandedUi requires a controller with display RAM. ' + panelInterface + ' scanout requires a framebuffer.')
+      fail('renderer.framebuffer="none" requires a controller with display RAM. ' + panelInterface + ' scanout requires a framebuffer.')
     if (inferred.runtime.mode === 'canvas' || flat['display.layerCache'] ||
         defines.includes('GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE=1'))
-      fail('renderer.bandedUi cannot use direct Canvas, a layer cache or framebuffer rotation. Disable bandedUi or remove the incompatible option.')
+      fail('renderer.framebuffer="none" cannot use direct Canvas, a layer cache or framebuffer rotation. Select framebuffer="full" or remove the incompatible option.')
   }
   if ((boardConfig.inference || platformConfig.inference)?.canvasOnly) {
     managedDefines.push(`GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT=${Number(inferred.runtime.mode === 'canvas')}`)
