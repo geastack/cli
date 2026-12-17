@@ -74,7 +74,16 @@ export function withNativeCssFeatures(app, features) {
     walk(root)
     for (const source of sources) {
       const resolved = resolveAppSourcePath(root, source)
-      if (!resolved || !resolved.startsWith(root + path.sep)) return retain()
+      if (!resolved) return retain()
+      // A project may share a translation unit between sibling board apps. An
+      // explicit relative source is inspectable just like a local one. Scan it
+      // and its includes below without walking the enclosing workspace. Keep
+      // packages, binary inputs and other external paths opaque.
+      if (!resolved.startsWith(root + path.sep)) {
+        const shared = source.startsWith('../') && !resolved.split(path.sep).includes('node_modules') &&
+          (sourceExtension.test(resolved) || /\.(?:s|pio)$/.test(resolved))
+        if (!shared) return retain()
+      }
       pending.push(resolved)
     }
     for (const component of components) {
