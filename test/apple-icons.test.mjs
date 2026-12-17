@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  DEFAULT_ICON_SOURCE,
   IOS_APP_ICON_IMAGES,
   MACOS_ICNS_CHUNKS,
   MACOS_ICONSET_IMAGES,
   WATCHOS_APP_ICON_IMAGES,
   appleIconConfig,
+  prepareTvosAppIconAssets,
   resolveAppleIconSourcePath,
+  tvosIconArt,
+  tvosNeedsSquareIcon,
   writeIcnsFromIconset,
   writeIosAppIconContents,
   writeWatchosAppIconContents,
@@ -84,3 +88,67 @@ const watchContents = JSON.parse(readFileSync(join(watchIconSetDir, 'Contents.js
 assert.deepEqual(watchContents.info, { author: 'xcode', version: 1 })
 assert.deepEqual(watchContents.images, [{ idiom: 'universal', platform: 'watchos', size: '1024x1024', filename: 'AppIcon-1024.png' }])
 assert.equal(WATCHOS_APP_ICON_IMAGES[0].pixels, 1024)
+
+// Drawn tvOS layers count only as a front and a back, at least.
+const tvArtDir = join(appDir, 'icons', 'tvos')
+mkdirSync(tvArtDir, { recursive: true })
+writeFileSync(join(tvArtDir, 'front.png'), 'front')
+assert.deepEqual(tvosIconArt(root, app).layers, [])
+writeFileSync(join(tvArtDir, 'back.png'), 'back')
+assert.deepEqual(tvosIconArt(root, app).layers.map((layer) => layer.name), ['front', 'back'])
+// The square icon is still needed for the top shelf pictures the app did not draw.
+assert.equal(tvosNeedsSquareIcon(tvosIconArt(root, app)), true)
+writeFileSync(join(tvArtDir, 'top-shelf.png'), 'shelf')
+assert.equal(tvosNeedsSquareIcon(tvosIconArt(root, app)), true)
+writeFileSync(join(tvArtDir, 'top-shelf-wide.png'), 'wide shelf')
+assert.equal(tvosNeedsSquareIcon(tvosIconArt(root, app)), false)
+rmSync(tvArtDir, { recursive: true })
+assert.equal(tvosNeedsSquareIcon(tvosIconArt(root, app)), true)
+
+// tvOS takes a brand-asset bundle: the layered icon at the Home screen's and
+// the App Store's sizes and the two top shelf pictures. Drawn with sips, so on
+// macOS only.
+if (process.platform === 'darwin') {
+  mkdirSync(join(appDir, 'icons'), { recursive: true })
+  copyFileSync(DEFAULT_ICON_SOURCE, join(appDir, 'icons', 'icon-source.png'))
+  const assetsDir = join(root, 'tv', 'Assets.xcassets')
+  const brandDir = prepareTvosAppIconAssets({ repoRoot: root, app, assetsDir })
+  assert.equal(brandDir, join(assetsDir, 'App Icon & Top Shelf Image.brandassets'))
+  const brand = JSON.parse(readFileSync(join(brandDir, 'Contents.json'), 'utf8'))
+  assert.deepEqual(
+    brand.assets.map((asset) => [asset.role, asset.size]),
+    [
+      ['primary-app-icon', '400x240'],
+      ['primary-app-icon', '1280x768'],
+      ['top-shelf-image', '1920x720'],
+      ['top-shelf-image-wide', '2320x720'],
+    ],
+  )
+  for (const asset of brand.assets) assert.equal(existsSync(join(brandDir, asset.filename, 'Contents.json')), true)
+  const homeIcon = join(brandDir, 'App Icon.imagestack')
+  const stack = JSON.parse(readFileSync(join(homeIcon, 'Contents.json'), 'utf8'))
+  assert.deepEqual(stack.layers, [{ filename: 'Front.imagestacklayer' }, { filename: 'Back.imagestacklayer' }])
+  for (const layer of ['Front', 'Back']) {
+    const png = readFileSync(join(homeIcon, `${layer}.imagestacklayer`, 'Content.imageset', `${layer.toLowerCase()}@2x.png`))
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [800, 480])
+  }
+  assert.equal(existsSync(join(brandDir, 'corner.bmp')), false)
+
+  // An app that drew every piece needs no square icon, so it is not told it
+  // has none; art of the wrong shape (square here) is stretched, with a warning.
+  rmSync(join(appDir, 'icons'), { recursive: true })
+  mkdirSync(tvArtDir, { recursive: true })
+  for (const name of ['front', 'back', 'top-shelf', 'top-shelf-wide']) copyFileSync(DEFAULT_ICON_SOURCE, join(tvArtDir, `${name}.png`))
+  const warnings = []
+  const warn = console.warn
+  console.warn = (message) => warnings.push(String(message))
+  try {
+    prepareTvosAppIconAssets({ repoRoot: root, app, assetsDir })
+  } finally {
+    console.warn = warn
+  }
+  assert.equal(warnings.some((message) => message.includes('has no icon')), false)
+  assert.equal(warnings.filter((message) => message.includes('will be stretched')).length, 4)
+  const drawnBack = readFileSync(join(homeIcon, 'Back.imagestacklayer', 'Content.imageset', 'back@2x.png'))
+  assert.deepEqual([drawnBack.readUInt32BE(16), drawnBack.readUInt32BE(20)], [800, 480])
+}

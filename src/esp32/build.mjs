@@ -1,7 +1,7 @@
 import { debugFps } from '../debug-fps.mjs'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appForNativeDebugger, resolveBuildConfig, writeBuildConfig } from '../build-config.mjs'
+import { appForNativeDebugger, normalizePsramMode, resolveBuildConfig, writeBuildConfig } from '../build-config.mjs'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -651,7 +651,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   // Console-created native nodes require the retained runtime even when the
   // app's original source could use the direct-canvas specialization.
   const buildCapabilities = env.GEA_NATIVE_DEBUGGER === '1' ? { ...capabilities, features: capabilities.features.filter(f => !f.startsWith('runtime-analysis-')) } : capabilities
-  const resolvedBuild = resolveBuildConfig({ app: env.GEA_NATIVE_DEBUGGER === '1' ? appForNativeDebugger(app, 'esp32') : app, platform: 'esp32', board: selection.target, targetBase: selection.targetBase, targetsRoot: ctx.targetsRoot, env, capabilities: buildCapabilities })
+  const resolvedBuild = resolveBuildConfig({ app: env.GEA_NATIVE_DEBUGGER === '1' ? appForNativeDebugger(app, 'esp32') : app, platform: 'esp32', board: selection.target, targetBase: selection.targetBase, targetDefinition: selection.targetDefinition, targetsRoot: ctx.targetsRoot, env, capabilities: buildCapabilities })
   const idfTarget = selection.idfTarget || 'esp32s3'
   const buildDir = esp32BuildDir(ctx, selection, app?.id, env)
   // Everything CMake is told about -- its binary directory and the files the
@@ -764,7 +764,10 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
     boardPartitionCsv = generated.partitionCsv
     boardConsole = generated.target.console
     boardPsram = generated.target.psram
-    if (boardPsram && appEsp32Config?.psram) boardPsram = { ...boardPsram, ...appEsp32Config.psram }
+    if (appEsp32Config?.psram && (boardPsram || appEsp32Config.psram.mode != null)) {
+      boardPsram = { ...boardPsram, ...appEsp32Config.psram }
+      boardPsram.mode = normalizePsramMode(boardPsram.mode)
+    }
     const display = generated.target.chips?.display
     boardRgbPanel = display?.interface === 'rgb' ? { restartInVsync: display.restartInVsync !== false } : false
     boardWireless = generated.target.wireless

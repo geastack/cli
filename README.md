@@ -59,6 +59,10 @@ flowchart TD
   auto --> autoExample["--example watch"]
 ```
 
+The board picker in `gea setup` and `gea boards add` reads the project's
+installed `@geastack/targets/targets.json`. Older target packages without
+board metadata use the target ID as the label and suggested alias.
+
 ```mermaid
 flowchart TD
   setup["npx gea setup"] --> mode{"Mode?"}

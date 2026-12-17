@@ -399,7 +399,7 @@ export function normalizeNativeSources(raw) {
   // Shared native code can live beside an app's directory. These are explicit
   // compiler inputs, unlike app assets, and resolveAppSourcePath/validateApp
   // must see missing sibling files instead of silently dropping the entries.
-  const sources = raw.map((source) => normalizeManifestRelativePath(source, true)).filter((source) => /\.(?:c|cc|cpp|cxx|m|mm|S)$/.test(source))
+  const sources = raw.map((source) => normalizeManifestRelativePath(source, true)).filter((source) => /\.(?:c|cc|cpp|cxx|m|mm|S|pio)$/.test(source))
   return [...new Set(sources)]
 }
 

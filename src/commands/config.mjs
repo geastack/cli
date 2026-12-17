@@ -11,7 +11,7 @@ export function configCommand(ctx, parsed, rest, { stdout, env }) {
   const platform = selection.appPlatform || (selection.adapter === 'rp2350-pico' ? 'rp2350' : 'esp32')
   if (flag(parsed, 'debug')) app = appForNativeDebugger(app, platform)
   assertTargetEnabled(ctx, app, selection.boardName || selection.target || platform)
-  const resolved = resolveAppBuildConfig({ app, platform, board: selection.target, targetBase: selection.targetBase, targetsRoot: ctx.targetsRoot, env })
+  const resolved = resolveAppBuildConfig({ app, platform, board: selection.target, targetBase: selection.targetBase, targetDefinition: selection.targetDefinition, targetsRoot: ctx.targetsRoot, env })
   stdout(JSON.stringify(resolved, null, 2))
   return 0
 }

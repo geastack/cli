@@ -217,7 +217,7 @@ async function flashEsp32(ctx, parsed, rest, options, selection, { monitor }) {
     await stageImage({ ...common, image, slot, buildDir, appLabel })
     return 0
   }
-  if (selection.usbAppUpdate === 'geadev-ota' && !flag(parsed, 'manual-boot') && !base.dryRun && (await usbAppUpdate({ selection, image, appLabel, env: flashEnv, stdout: base.stdout, stderr: base.stderr }))) {
+  if (selection.usbAppUpdate === 'geadev-ota' && !flag(parsed, 'manual-boot') && !base.dryRun && (await usbAppUpdate({ selection, image, appLabel, monitor, env: flashEnv, stdout: base.stdout, stderr: base.stderr }))) {
     await installBundledGeapps({ ctx, selection, app, env, explicitImage, stdout: base.stdout, stderr: base.stderr })
     if (!monitor) return 0
     return monitorCommand(ctx, parsed, rest, options, selection)
@@ -258,18 +258,30 @@ async function installBundledGeapps({ ctx, selection, app, env, explicitImage, s
 // updated through the app it is running: GEADEV OTA writes the image into the
 // next OTA slot and restarts into it. Only when no gea app answers does the
 // flash fall back to the ROM downloader, which on such a board needs BOOT.
-async function usbAppUpdate({ selection, image, appLabel, env, stdout, stderr }) {
+async function usbAppUpdate({ selection, image, appLabel, monitor, env, stdout, stderr }) {
   let device
+  const connect = () => openDevice({ selection, transport: 'usb', env, stderr: () => {}, waitSeconds: 20 })
   try {
-    device = await openDevice({ selection, transport: 'usb', env, stderr: () => {}, waitSeconds: 20 })
-  } catch {
+    device = await connect()
+  } catch (error) {
+    if (/already in use|^Several of this board's USB serials/i.test(error.message)) fail(error.message, ExitCode.deployFailed)
     stderr('No running gea app answered on USB; falling back to the ROM downloader (hold BOOT while powering on).')
     return false
   }
   try {
     stdout(`Installing '${appLabel}' through the running app over USB...`)
-    const result = await geadev.otaUpdate(device.serial, image, { stderr })
+    const reconnect = async () => {
+      await device.close().catch(() => {})
+      // Resolve the registered serial again, as the new port name may differ.
+      device = await connect()
+      return device.serial
+    }
+    const result = await geadev.otaUpdate(device.serial, image, { stderr, reconnect })
     success(stdout, `Installed '${appLabel}' (${Math.round(result.bytes / 1024)} KB in ${result.seconds.toFixed(1)}s) into ${result.line.match(/slot=(\S+)/)?.[1] || 'the next OTA slot'}; the board is restarting.`)
+    // The S31 keeps CDC up briefly to flush OTA OK. Opening the monitor
+    // immediately attaches to the old app and exits on its reset. Hold this
+    // descriptor until detach, then resolve the board afresh in monitorCommand.
+    if (monitor) await device.serial.waitForDisconnect(3000)
     return true
   } catch (error) {
     if (error.uploaded) {
@@ -516,7 +528,7 @@ export async function screenshotCommand(ctx, parsed, rest, options) {
 const devctlUsage = `gea devctl <verb> [args] [--board <alias>] [--transport auto|usb|wifi]
 
 Verbs (USB, GEADEV protocol):
-  ping | app | state | mem | summary | flushstats | i2cscan | netdiag | taskstats | reboot
+  ping | app | state | mem | boardinfo | summary | flushstats | i2cscan | netdiag | taskstats | reboot
   node <class>            hit <x> <y>            tap <x> <y> [holdMs]
   drag <x1> <y1> <x2> <y2> [steps] [delayMs]      swipe <x> <y1> <y2>
   back [delayMs]          key <code>             notify <text>
@@ -631,6 +643,7 @@ export async function devctlCommand(ctx, parsed, rest, options) {
       case 'state': print(await geadev.state(d)); break
       case 'mem': print(await geadev.mem(d)); break
       case 'summary': print(await geadev.summary(d)); break
+      case 'boardinfo': print(await d.command('GEADEV BOARDINFO', ['GEADEV:BOARDINFO'])); break
       case 'flushstats': print(await d.command('GEADEV FLUSHSTATS', ['GEADEV:FLUSHSTATS'])); break
       case 'i2cscan': print(await geadev.i2cScan(d)); break
       case 'netdiag':

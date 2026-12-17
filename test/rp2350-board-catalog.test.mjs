@@ -1,24 +1,29 @@
-// The board catalog and the firmware-stem mapping are this package's: the gea
-// CLI is what resolves an alias to a target and a firmware image.
-//
-// These assertions came from geastack/targets, which was reading cli/src
-// through a sibling-checkout path. The board tests over there assert the
-// target's own sources; this asserts that the CLI knows about them.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { setupBoards } from '../src/boards/targets.mjs'
+import { createFixture, writeJson } from './helpers/fixture.mjs'
 
-const source = (rel) => readFileSync(new URL(`../src/${rel}`, import.meta.url), 'utf8')
-
-const cliCatalog = source('board-catalog.mjs')
-
-test('the catalog knows the Tufty RP2350', () => {
-  assert.match(cliCatalog, /pimoroni-tufty-2350/, 'CLI catalog should include Tufty')
-  assert.match(cliCatalog, /8 MB PSRAM/, 'CLI catalog should advertise Tufty PSRAM')
-  assert.match(source('rp2350/adapter.mjs'), /rp2350-tufty-2350/, 'the gea CLI should know the Tufty RP2350 firmware stem')
+test('setup reads board choices from the installed registry, including older entries', t => {
+  const fixture = createFixture(t)
+  const targetsRoot = fixture.installed('targets')
+  const target = { adapter: 'rp2350-pico', targetPath: 'targets/sample' }
+  const board = { label: 'New board', alias: 'new', mcu: 'RP2350', capabilities: { display: 'OLED' } }
+  writeJson(targetsRoot + '/targets.json', {
+    base: { ...target, composable: true },
+    emulator: { ...target, board: false },
+    sample: { ...target, board },
+    legacy: target
+  })
+  const choices = setupBoards({ targetsRoot })
+  assert.deepEqual(choices.map(b => b.target), ['sample', 'legacy'])
+  assert.deepEqual(choices[0], { ...board, id: 'sample', target: 'sample', adapter: target.adapter })
+  assert.equal(choices[1].alias, 'legacy')
+  assert.equal(choices[1].label, 'legacy')
+  writeJson(targetsRoot + '/targets.json', { base: { ...target, composable: true } })
+  assert.throws(() => setupBoards({ targetsRoot }), /No selectable boards/)
 })
 
-test('the catalog knows the Waveshare RP2350 AMOLED 2.41', () => {
-  assert.match(cliCatalog, /waveshare-rp2350-amoled-2\.41/, 'CLI catalog should include the RP2350 alias')
-  assert.match(cliCatalog, /QMI8658 IMU/, 'CLI catalog should advertise the IMU')
+test('the RP2350 adapter maps the Tufty firmware stem', () => {
+  assert.match(readFileSync(new URL('../src/rp2350/adapter.mjs', import.meta.url), 'utf8'), /rp2350-tufty-2350/)
 })

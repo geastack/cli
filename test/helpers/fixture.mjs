@@ -88,6 +88,7 @@ export function createFixture(t, options = {}) {
       esptoolChip: 'esp32s3'
     },
     'esp32-s3-touch-amoled-2.06': {
+      board: { id: 'waveshare-amoled-206', label: 'Fixture AMOLED', alias: 'amoled' },
       adapter: 'esp32-idf',
       targetPath: 'targets/esp32-s3-touch-amoled-2.06',
       flashSize: '16MB',

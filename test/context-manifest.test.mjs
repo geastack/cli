@@ -14,10 +14,18 @@ import {
   appPlatformsForTarget,
   discoverApps,
   findCurrentApp,
+  normalizeNativeSources,
   targetEnabledForApp,
   validateApp
 } from '../src/manifest.mjs'
 import { createFixture, writeJson } from './helpers/fixture.mjs'
+
+test('native sources keep RP2350 PIO programs alongside assembler and C++', () => {
+  assert.deepEqual(
+    normalizeNativeSources(['../pack.pio', './clock.pio', 'clock.pio', 'kernel.S', 'driver.cpp', 'notes.txt']),
+    ['../pack.pio', 'clock.pio', 'kernel.S', 'driver.cpp']
+  )
+})
 
 test('createContext resolves every Geastack package from the project node_modules', (t) => {
   const fixture = createFixture(t)

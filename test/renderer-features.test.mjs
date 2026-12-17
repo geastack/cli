@@ -545,3 +545,29 @@ test('RP2350 applies renderer proofs with the board DPR and leaves video to the 
   assert.ok(result.includes('GEA_EMBEDDED_CANVAS_CIRCLE_RADIUS_MAX=12'))
   assert.ok(!result.some(d => d.startsWith('GEA_UI_VIDEO_NODES=')))
 })
+
+test('shared relative native files are analyzed without trusting opaque dependencies', (t) => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'gea-shared-css-'))
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }))
+  const root = path.join(parent, 'app')
+  const shared = path.join(parent, 'shared')
+  fs.mkdirSync(root)
+  fs.mkdirSync(shared)
+  const app = { root, nativeSources: ['../shared/core.cpp', '../shared/stream.pio'] }
+  const features = ['node-analysis-v1', 'css-analysis-v19']
+  const retainsGrid = () => withNativeCssFeatures(app, features).includes('css-grid')
+  fs.writeFileSync(path.join(shared, 'core.cpp'), '#include "bridge.h"\n')
+  fs.writeFileSync(path.join(shared, 'stream.pio'), '.program audio\n')
+  fs.writeFileSync(path.join(shared, 'bridge.h'), 'void play();\n')
+  assert.equal(retainsGrid(), false)
+  fs.writeFileSync(path.join(shared, 'bridge.h'), '#include "ui/style.h"\n')
+  assert.equal(retainsGrid(), true)
+  fs.writeFileSync(path.join(shared, 'bridge.h'), 'void play();\n')
+  fs.writeFileSync(path.join(shared, 'packed.a'), 'opaque')
+  app.nativeSources = ['../shared/packed.a']
+  assert.equal(retainsGrid(), true)
+  app.nativeSources = [path.join(shared, 'core.cpp')]
+  assert.equal(retainsGrid(), true)
+  app.nativeSources = ['../shared/missing.cpp']
+  assert.equal(retainsGrid(), true)
+})
