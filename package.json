@@ -52,6 +52,7 @@
     "test": "node --test"
   },
   "optionalDependencies": {
-    "@geastack/debugger": "^0.1.2"
+    "@geastack/debugger": "^0.1.2",
+    "sharp": "^0.35.0"
   }
 }
