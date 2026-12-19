@@ -120,6 +120,9 @@ export function validateApp(app) {
     for (const name of config.componentRequires) {
       if (!/^[A-Za-z0-9_.-]+$/.test(name)) errors.push(`${where('componentRequires')} is not a component name: ${name}`)
     }
+    if (config.maxNodes && (config.maxNodes < 512 || config.maxNodes > 32767)) {
+      errors.push(`${where('maxNodes')} must be an integer from 512 to 32767, got ${config.maxNodes}`)
+    }
     if (config.sdkconfig && !exists(path.join(app.root, config.sdkconfig))) {
       errors.push(`${where('sdkconfig')} does not exist: ${config.sdkconfig}`)
     }
@@ -208,9 +211,10 @@ export function appRootFor(ctx, app) {
 // Every target joins a native source onto the app root, so a source named by
 // package (`@scope/pkg/native/x.cpp`) goes out as its resolved file relative to
 // that root; an app-relative source is unchanged.
-export function appCmakeMeta(ctx, app) {
+// `platform` adds that target's own gea.targets.<platform>.nativeSources.
+export function appCmakeMeta(ctx, app, platform = '') {
   const root = appRootFor(ctx, app)
-  const nativeSources = app.nativeSources.map((source) => {
+  const nativeSources = [...app.nativeSources, ...(app.targetConfig?.[platform]?.nativeSources || [])].map((source) => {
     const resolved = resolveAppSourcePath(app.root, source)
     return resolved && resolved !== path.resolve(app.root, source) ? path.relative(root, resolved).split(path.sep).join('/') : source
   })
@@ -388,7 +392,7 @@ export function resolveAppSourcePath(root, source) {
 // Targets whose build consumes per-target gea.targets.<target>.nativeSources,
 // gea.targets.<target>.providers (runtime implementations a package requires,
 // staged with the executable). The other targets take gea.nativeSources only.
-const TARGET_NATIVE_SOURCE_TARGETS = ['windows', 'ios', 'tvos', 'android']
+const TARGET_NATIVE_SOURCE_TARGETS = ['windows', 'ios', 'tvos', 'android', 'esp32', 'rp2350']
 // Targets whose build passes gea.targets.<target>.tsconfig (the TypeScript
 // project the compiler reads the program under) to the compiler.
 const TARGET_TSCONFIG_TARGETS = ['windows', 'ios', 'tvos', 'macos']
@@ -521,6 +525,8 @@ function normalizeTargetConfig(raw) {
       componentDirs: normalizeStringList(value.componentDirs).map(normalizeManifestRelativePath),
       componentRequires: normalizeStringList(value.componentRequires),
       linkOptions: normalizeStringList(value.linkOptions),
+      // The UI tree's capacity, where an app draws more nodes than the target's default.
+      maxNodes: Number.isInteger(value.maxNodes) ? value.maxNodes : 0,
       embedFiles: normalizeEmbedFiles(value.embedFiles),
       partitions: normalizePartitions(value.partitions),
       partitionsByTarget: normalizePartitionsByTarget(value.partitionsByTarget),

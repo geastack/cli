@@ -131,7 +131,7 @@ export function buildRp2350({ ctx, selection, app = null, env, dryRun = false, s
   if (resolvedBuild.cssDevicePixelRatio) configure.push(`-DGEA_EMBEDDED_CSS_DEVICE_PIXEL_RATIO=${resolvedBuild.cssDevicePixelRatio}`)
   const buildEnv = { ...toolEnv }
   if (app) {
-    const meta = appCmakeMeta(ctx, app)
+    const meta = appCmakeMeta(ctx, app, 'rp2350')
     configure.push(`-DGEA_EMBEDDED_APP=${app.id}`, `-DGEA_EMBEDDED_APP_META=${meta}`)
     const plugins = new Set([
       ...app.compilerPlugins.map((plugin) => path.join(app.root, plugin)),

@@ -183,6 +183,10 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
   // specific declaration, so it wins.
   const board = (key, value) => sdkconfig.set(key, sdkconfig.appDefaultValue(key) || value)
 
+  // Sites whose chain ends in a root cross-signed by an older one (Google
+  // Trust Services under GlobalSign Root CA) verify only with this on.
+  set('CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY', 'y')
+
   // An app that declares its own partitions replaces the board's table. The
   // path is absolute because a generated table lives in the build directory,
   // not beside the target's own CMakeLists.
@@ -829,7 +833,7 @@ function preparePartitions(app, config, buildDir, targetId) {
       if (capabilities.network) fail('services.wifi=disabled conflicts with the app network capabilities', ExitCode.usage)
       capabilities.network = false
     }
-    const meta = appCmakeMeta(ctx, app)
+    const meta = appCmakeMeta(ctx, app, 'esp32')
     // gea.cssDevicePixelRatio lands in two places that have to agree. The
     // layout ratio travels with the app's own defines, because those go on the
     // whole native build -- the framework's runtime.cpp is what reads it. The
@@ -846,7 +850,7 @@ function preparePartitions(app, config, buildDir, targetId) {
     // Video reachability is not yet part of analysis. Keep H264 by default;
     // an app that only uses PCM/JPEG can explicitly exclude it.
     const h264Used = capabilities.network && !resolvedBuild.defines.includes('GEA_EMBEDDED_H264_UNUSED=1')
-    const appDefines = [env.GEA_NATIVE_DEBUGGER === '1' && 'GEA_NATIVE_DEBUGGER=1', env.GEA_NATIVE_DEBUGGER === '1' && `GEA_NATIVE_DEBUGGER_FPS=${debugFps(env.GEA_DEBUGGER_FPS === '0' ? undefined : env.GEA_DEBUGGER_FPS)}`, withRendererFeatureDefines(resolvedBuild.defines.join(';'), env.GEA_NATIVE_DEBUGGER === '1' ? capabilities.features.filter(f => f === 'worker-realms') : capabilities.features, { devicePixelRatio: cssDpr ? Number(cssDpr) : undefined }), cssDpr && `GEA_EMBEDDED_CSS_LAYOUT_DEVICE_PIXEL_RATIO=${cssDpr}`, !capabilities.websocket && 'GEA_EMBEDDED_WEBSOCKET_DISABLED=1']
+    const appDefines = [env.GEA_NATIVE_DEBUGGER === '1' && 'GEA_NATIVE_DEBUGGER=1', env.GEA_NATIVE_DEBUGGER === '1' && `GEA_NATIVE_DEBUGGER_FPS=${debugFps(env.GEA_DEBUGGER_FPS === '0' ? undefined : env.GEA_DEBUGGER_FPS)}`, withRendererFeatureDefines(resolvedBuild.defines.join(';'), env.GEA_NATIVE_DEBUGGER === '1' ? capabilities.features.filter(f => f === 'worker-realms') : capabilities.features, { devicePixelRatio: cssDpr ? Number(cssDpr) : undefined }), cssDpr && `GEA_EMBEDDED_CSS_LAYOUT_DEVICE_PIXEL_RATIO=${cssDpr}`, appEsp32Config.maxNodes && `GEA_EMBEDDED_MAX_NODES=${appEsp32Config.maxNodes}`, !capabilities.websocket && 'GEA_EMBEDDED_WEBSOCKET_DISABLED=1']
       .filter(Boolean)
       .join(';')
     // @geastack/parallel's regions run compiled code on the second core. Its

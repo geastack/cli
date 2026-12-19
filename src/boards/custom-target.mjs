@@ -406,6 +406,32 @@ export function normalizeCustomTarget(raw, catalog) {
       }
     }
   })() : null
+  // Wired Ethernet on the chip's own MAC: an RMII PHY, its management bus
+  // (MDC/MDIO), the 50MHz reference clock the PHY feeds back, and its reset.
+  const ethernet = absent(definition.ethernet) ? null : object(definition.ethernet, 'ethernet')
+  if (ethernet && !p4) throw new Error('ethernet (the internal MAC with an RMII PHY) is only supported by the esp32-p4 base.')
+  const ethernetConfig = ethernet ? (() => {
+    exact(ethernet.interface ?? 'rmii', 'rmii', 'ethernet.interface')
+    const phy = text(ethernet.phy ?? 'generic', 'ethernet.phy').toLowerCase()
+    if (!/^[a-z0-9]+$/.test(phy)) throw new Error(`ethernet.phy must be a PHY name such as ip101 or lan8720, not '${phy}'.`)
+    const ethernetPins = object(ethernet.pins, 'ethernet.pins')
+    return {
+      phy,
+      phyAddress: integer(ethernet.phyAddress ?? 1, 'ethernet.phyAddress', { min: 0, max: 31 }),
+      pins: {
+        mdc: pin(ethernetPins.mdc, 'ethernet.pins.mdc'),
+        mdio: pin(ethernetPins.mdio, 'ethernet.pins.mdio'),
+        refClock: pin(ethernetPins.refClock, 'ethernet.pins.refClock'),
+        txEnable: pin(ethernetPins.txEnable, 'ethernet.pins.txEnable'),
+        txd0: pin(ethernetPins.txd0, 'ethernet.pins.txd0'),
+        txd1: pin(ethernetPins.txd1, 'ethernet.pins.txd1'),
+        crsDv: pin(ethernetPins.crsDv, 'ethernet.pins.crsDv'),
+        rxd0: pin(ethernetPins.rxd0, 'ethernet.pins.rxd0'),
+        rxd1: pin(ethernetPins.rxd1, 'ethernet.pins.rxd1'),
+        reset: pin(ethernetPins.reset, 'ethernet.pins.reset', { optional: true })
+      }
+    }
+  })() : null
   // A MIPI-CSI camera: the sensor (an esp_cam_sensor driver), its mode, and
   // its SCCB control bus. Reset may be a GPIO or a board-control line.
   const camera = absent(definition.camera) ? null : object(definition.camera, 'camera')
@@ -460,6 +486,7 @@ export function normalizeCustomTarget(raw, catalog) {
     }),
     console: consoleTransport ? { transport: consoleTransport, baud: consoleBaud, uart: consoleUart } : null,
     wireless: wirelessConfig,
+    ethernet: ethernetConfig,
     camera: cameraConfig,
     psram: psramMode ? { mode: psramMode, speed: psramSpeed, xip: psramXip } : p4 && psramXip ? { mode: 'in-package', speed: 0, xip: true } : null,
     cache: l2SizeKb || l2LineBytes ? { l2SizeKb, l2LineBytes } : null,
@@ -744,7 +771,7 @@ export function normalizeCustomTarget(raw, catalog) {
   return target
 }
 
-const pinRoles = ['i2c', 'display', 'touch', 'audio', 'microphone', 'microSD', 'launcherButton', 'knob', 'haptics', 'wireless', 'camera']
+const pinRoles = ['i2c', 'display', 'touch', 'audio', 'microphone', 'microSD', 'launcherButton', 'knob', 'haptics', 'wireless', 'ethernet', 'camera']
 
 function pinRoleOf(label) {
   if (label.startsWith('I2C ')) return 'i2c'
@@ -754,6 +781,7 @@ function pinRoleOf(label) {
   if (label.startsWith('microphone ')) return 'microphone'
   if (label.startsWith('microSD ')) return 'microSD'
   if (label.startsWith('wireless ')) return 'wireless'
+  if (label.startsWith('ethernet ')) return 'ethernet'
   if (label.startsWith('camera ')) return 'camera'
   if (label.startsWith('knob ')) return 'knob'
   if (label.startsWith('haptics ')) return 'haptics'
@@ -823,6 +851,7 @@ function validatePinAssignments(target) {
     ...(knob ? [['knob clockwise', knob.clockwise], ['knob counter-clockwise', knob.counterClockwise]] : []),
     ...(haptics ? [['haptics IN1', haptics.in1], ['haptics IN2', haptics.in2]] : []),
     ...(target.wireless ? Object.entries(target.wireless.pins).map(([name, value]) => [`wireless ${name.toUpperCase()}`, value]) : []),
+    ...(target.ethernet ? Object.entries(target.ethernet.pins).map(([name, value]) => [`ethernet ${name}`, value]) : []),
     ...(target.camera ? [
       ['camera SCCB SDA', target.camera.sccb.sda],
       ['camera SCCB SCL', target.camera.sccb.scl],
@@ -892,6 +921,7 @@ ${includes}
 #define GEA_BOARD_HAS_CAMERA ${target.camera ? 1 : 0}
 #define GEA_BOARD_HAS_HOSTED_WIRELESS ${target.wireless?.stack === 'esp-hosted' ? 1 : 0}
 #define GEA_BOARD_HAS_EXTCONN_WIRELESS ${target.wireless?.stack === 'esp-extconn' ? 1 : 0}
+#define GEA_BOARD_HAS_ETHERNET ${target.ethernet ? 1 : 0}
 #define GEA_BOARD_HAS_KNOB ${knob ? 1 : 0}
 #define GEA_BOARD_HAS_HAPTICS ${haptics ? 1 : 0}
 
@@ -969,6 +999,10 @@ inline constexpr Es8311AudioConfig audio{
   .ws = ${gpio(audioPins.ws)}, .dout = ${gpio(audioPins.dout)}, .din = ${gpio(audioPins.din)},
   .powerAmplifier = ${gpio(audioPins.powerAmplifier)}, .es7210Address = ${audio.es7210Address}
 };` : ''}
+${target.ethernet ? `
+// Wired Ethernet: the RMII PHY behind the chip's MAC (GPIO_NUM_NC reset where the board has none).
+struct EthernetConfig { const char *phy; int phyAddress; gpio_num_t mdc; gpio_num_t mdio; gpio_num_t refClock; gpio_num_t txEnable; gpio_num_t txd0; gpio_num_t txd1; gpio_num_t crsDv; gpio_num_t rxd0; gpio_num_t rxd1; gpio_num_t reset; };
+inline constexpr EthernetConfig ethernet{ .phy = "${target.ethernet.phy}", .phyAddress = ${target.ethernet.phyAddress}, .mdc = ${gpio(target.ethernet.pins.mdc)}, .mdio = ${gpio(target.ethernet.pins.mdio)}, .refClock = ${gpio(target.ethernet.pins.refClock)}, .txEnable = ${gpio(target.ethernet.pins.txEnable)}, .txd0 = ${gpio(target.ethernet.pins.txd0)}, .txd1 = ${gpio(target.ethernet.pins.txd1)}, .crsDv = ${gpio(target.ethernet.pins.crsDv)}, .rxd0 = ${gpio(target.ethernet.pins.rxd0)}, .rxd1 = ${gpio(target.ethernet.pins.rxd1)}, .reset = ${gpio(target.ethernet.pins.reset)} };` : ''}
 ${target.camera ? `
 // The MIPI-CSI camera's SCCB bus and reset: a GPIO, or a board-control line (-1 where neither).
 struct CameraConfig { const char *name; gpio_num_t sccbSda; gpio_num_t sccbScl; gpio_num_t reset; int expanderReset; int width; int height; int rotateCcw; };
@@ -1107,6 +1141,7 @@ set(GEA_CUSTOM_TARGET_HAS_CAMERA ${target.camera ? 1 : 0})
 set(GEA_CUSTOM_TARGET_CAMERA_SENSOR "${target.camera ? target.camera.sensor : ''}")
 set(GEA_CUSTOM_TARGET_HAS_HOSTED_WIRELESS ${target.wireless?.stack === 'esp-hosted' ? 1 : 0})
 set(GEA_CUSTOM_TARGET_HAS_EXTCONN_WIRELESS ${target.wireless?.stack === 'esp-extconn' ? 1 : 0})
+set(GEA_CUSTOM_TARGET_HAS_ETHERNET ${target.ethernet ? 1 : 0})
 set(GEA_CUSTOM_TARGET_AUDIO_SOURCES
 ${audio?.kind === 'i2s-amplifier' ? sourcesFor(audio).join('\n') : ''}
 )

@@ -287,6 +287,9 @@ same thing for any native target.
 
 - `nativeSources` — C/C++/ObjC sources compiled into the board's main component.
   Their directories become include paths.
+- `targets.esp32.nativeSources`, `targets.rp2350.nativeSources` — sources compiled
+  only into that target's firmware, after the shared ones: code that includes
+  the board SDK's headers and has no meaning anywhere else.
 - `targets.windows.nativeSources`, `nativeIncludeDirectories`,
   `nativeSystemLibraries`, `nativeResources`, `providers`, `tsconfig`,
   `prebuild` — the Windows target's own native sources (`.mm` included),
