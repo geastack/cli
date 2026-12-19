@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 
@@ -304,6 +304,41 @@ test('each app build keeps its sdkconfig inside its own build directory', (t) =>
   assert.equal(readFileSync(path.join(boardA, 'sdkconfig'), 'utf8'), 'CONFIG_LEGACY_GLOBAL_SENTINEL=y\n', 'the target-root sdkconfig is never touched')
   assert.equal(readFileSync(path.join(fixture.root, 'abs-build', 'sdkconfig'), 'utf8'), 'CONFIG_BOARD_B_ONLY=y\n')
   assert.throws(() => prepareBuildLocalSdkconfig(boardA, '../escape'), /Invalid ESP32 build directory/)
+})
+
+test('unsetting options a generated sdkconfig does not mention leaves the file untouched', (t) => {
+  const fixture = createFixture(t)
+  const dir = path.join(fixture.root, 'unset-invisible')
+  mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, 'sdkconfig')
+  const defaultsFile = path.join(dir, 'sdkconfig.defaults')
+  writeFileSync(defaultsFile, '')
+  const generated = '#\n# Automatically generated file. DO NOT EDIT.\n#\nCONFIG_VISIBLE=y\n# CONFIG_OTHER is not set\n'
+  writeFileSync(file, generated)
+  const stamp = new Date(2000, 0, 1)
+  utimesSync(file, stamp, stamp)
+
+  // Invisible options (absent from IDF's output): nothing to write, so the
+  // timestamp CMake watches does not move.
+  new Sdkconfig(file, defaultsFile).unset('CONFIG_INVISIBLE_A').unset('CONFIG_INVISIBLE_B').unset('CONFIG_OTHER').save()
+  assert.equal(readFileSync(file, 'utf8'), generated)
+  assert.equal(statSync(file).mtimeMs, stamp.getTime())
+
+  // An unset of a visible option is written.
+  new Sdkconfig(file, defaultsFile).unset('CONFIG_VISIBLE').save()
+  assert.match(readFileSync(file, 'utf8'), /^# CONFIG_VISIBLE is not set$/m)
+
+  // Alongside any real change, invisible unsets are written too, as before.
+  writeFileSync(file, generated)
+  new Sdkconfig(file, defaultsFile).set('CONFIG_NEW', 'y').unset('CONFIG_INVISIBLE_A').save()
+  const written = readFileSync(file, 'utf8')
+  assert.match(written, /^CONFIG_NEW=y$/m)
+  assert.match(written, /^# CONFIG_INVISIBLE_A is not set$/m)
+
+  // A file IDF has not generated yet (first build) is written as before.
+  writeFileSync(file, '')
+  new Sdkconfig(file, defaultsFile).unset('CONFIG_INVISIBLE_A').save()
+  assert.equal(readFileSync(file, 'utf8'), '# CONFIG_INVISIBLE_A is not set\n')
 })
 
 test('the application image is copied to the output the app or the command names', (t) => {

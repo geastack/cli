@@ -506,7 +506,11 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
       unset('CONFIG_ESP32S3_DATA_CACHE_LINE_64B')
       set('CONFIG_ESP32S3_DATA_CACHE_LINE_32B', 'y')
     } else {
-      unset('CONFIG_ESP32S3_DATA_CACHE_LINE_16B')
+      // IDF offers the 16-byte line only with a 16 or 32 KB cache. With the
+      // 64 KB cache the symbol does not exist, kconfgen drops a "not set" line
+      // for it, and writing it again here changed the sdkconfig on every build
+      // -- a full CMake reconfigure of the app and bootloader each time.
+      if (sdkconfig.appDefaultIsSet('CONFIG_ESP32S3_DATA_CACHE_32KB')) unset('CONFIG_ESP32S3_DATA_CACHE_LINE_16B')
       unset('CONFIG_ESP32S3_DATA_CACHE_LINE_32B')
       set('CONFIG_ESP32S3_DATA_CACHE_LINE_64B', 'y')
     }

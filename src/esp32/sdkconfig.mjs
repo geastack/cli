@@ -133,6 +133,28 @@ export class Sdkconfig {
 
   save() {
     const current = existsSync(this.file) ? readFileSync(this.file, 'utf8') : null
-    if (current !== this.text) writeFileSync(this.file, this.text)
+    if (current === this.text) return
+    if (current !== null && onlyUnsetsInvisibleOptions(current, this.text)) return
+    writeFileSync(this.file, this.text)
   }
+}
+
+// IDF's configure step writes every option that is visible in the current
+// configuration, set or not, and drops every line for one that is not (its
+// dependencies are off). So when a file IDF generated would only gain
+// "# CONFIG_X is not set" lines for options it does not mention, those options
+// are invisible and the lines change nothing -- but writing them made the next
+// build reconfigure the app and the bootloader, IDF drop them again, and the
+// build after that write them again: a full reconfigure on every build (on the
+// P4 boards: console UART pins, ESP32P4_REV_MIN_*, FLASHFREQ_26M). Any other
+// change writes the whole text as before, so an option another setting makes
+// visible in the same pass still gets its unset.
+function onlyUnsetsInvisibleOptions(current, next) {
+  if (!current.includes('# Automatically generated file. DO NOT EDIT.')) return false
+  const mentioned = (key) => current.includes(`\n${key}=`) || current.includes(`\n# ${key} is not set\n`)
+  const kept = splitLines(next).filter((line) => {
+    const unset = /^# (CONFIG_\S+) is not set$/.exec(line)
+    return !(unset && !mentioned(unset[1]))
+  })
+  return kept.join('\n') === splitLines(current).join('\n')
 }

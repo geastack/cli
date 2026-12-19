@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { CliError, ExitCode } from '../errors.mjs'
@@ -34,6 +34,9 @@ export function writePartitionTable({ table, appRoot, outDir, source = APP_SOURC
   }
   mkdirSync(outDir, { recursive: true })
   const file = path.join(outDir, 'partitions.csv')
-  writeFileSync(file, header(source) + rows.join('\n') + '\n')
+  // Written only when it changes: CMake watches this file, and a rewrite with
+  // the same contents reconfigured the app and the bootloader on every build.
+  const contents = header(source) + rows.join('\n') + '\n'
+  if (!existsSync(file) || readFileSync(file, 'utf8') !== contents) writeFileSync(file, contents)
   return { file, payloads }
 }
