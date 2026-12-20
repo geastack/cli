@@ -1,0 +1,19 @@
+{
+  "tufty-default": { "target": "rp2350-tufty-2350" },
+  "waveshare-default": { "target": "rp2350-waveshare-touch-amoled-2.41" },
+  "tufty-stock": { "target": "rp2350-tufty-2350", "overclock": false },
+  "tufty-fast": { "target": "rp2350-tufty-2350", "overclock": true },
+  "waveshare-stock": { "target": "rp2350-waveshare-touch-amoled-2.41", "overclock": { "clockSpeeds": { "cpu": 150 } } },
+  "waveshare-fast": { "target": "rp2350-waveshare-touch-amoled-2.41", "overclock": { "clockSpeeds": { "cpu": 300 } } },
+  "p4-v3": { "target": "esp32-p4-m5stack-core-p4x", "overclock": { "clockSpeeds": { "psram": 250 } } },
+  "p4-early": { "target": "esp32-p4-waveshare-touch-lcd-7", "overclock": { "clockSpeeds": { "cpu": 400 } } },
+  "s31-stock": { "target": "esp32-s31-espressif-mosaico", "overclock": false },
+  "s3-explicit": { "target": "esp32-s3-touch-amoled-1.8", "overclock": { "clockSpeeds": { "flash": 120, "psram": 120 } } },
+  "classic": { "target": "esp32-m5stack-m5paper", "overclock": { "clockSpeeds": { "flash": 80, "psram": 80 } } },
+  "bench": { "target": "esp32-s3-touch-amoled-2.06", "overclock": true },
+  "stock": { "target": "esp32-s3-touch-amoled-2.06", "overclock": false },
+  "manual": {
+    "target": "esp32-s3-touch-amoled-2.06",
+    "overclock": { "clockSpeeds": { "psram": 120, "flash": 120 } }
+  }
+}

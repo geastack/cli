@@ -8,6 +8,8 @@ import { CliError, ExitCode } from './errors.mjs'
 
 // Public, typed build choices. Reachability/packing facts are compiler output,
 // never user options. Keep option names independent of application identity.
+import { resolveOverclock, validateOverclock } from './overclock.mjs'
+
 export const buildOptions = {
   'compiler.moduleGraph': { values: ['auto', 'compile', 'only', 'disabled'] },
   'compiler.allowAny': { type: 'boolean' },
@@ -82,7 +84,7 @@ const removedEnvironment = {
 for (const [macro, key] of macros) removedEnvironment[macro] ||= key
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-function fail(message) { throw new CliError(message, ExitCode.usage) }
+function fail(message) { throw Object.assign(new CliError(message), { exitCode: ExitCode.usage }) }
 export function buildVariable(key) { return 'GEA_BUILD_' + key.replaceAll('.', '_').replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase() }
 function flatten(raw, where) {
   if (raw === undefined) return {}
@@ -96,7 +98,7 @@ function flatten(raw, where) {
       const spec = buildOptions[key]
       if (!spec) fail(`Unknown setting ${where}.${key}`)
       if (spec.values ? !spec.values.includes(value)
-        : spec.type === 'integer' ? !Number.isSafeInteger(value) || value < (spec.min || 0)
+        : spec.type === 'integer' ? !Number.isSafeInteger(value) || typeof value !== "number" || value < (spec.min || 0)
         : typeof value !== spec.type) {
         fail(`${where}.${key} must be ${spec.values?.join(' | ') || (spec.type === 'integer' ? 'a non-negative safe integer' : spec.type)}`)
       }
@@ -132,6 +134,10 @@ export function validateBuildManifest(manifest) {
   for (const [platform, target] of Object.entries(manifest.targets || {})) {
     if (!isObject(target)) continue
     const where = 'gea.targets.' + platform
+    if (target.overclock !== undefined) {
+      if (platform !== 'esp32' && platform !== 'rp2350') fail(where + '.overclock requires esp32 or rp2350')
+      validateOverclock(target.overclock, where + '.overclock')
+    }
     if (platform === 'esp32') validateLayerCache(target.display, where)
     flatten(target.build, where + '.build')
     if (target.cssDevicePixelRatio !== undefined) ratio(target.cssDevicePixelRatio, where + '.cssDevicePixelRatio')
@@ -139,7 +145,8 @@ export function validateBuildManifest(manifest) {
     if (!isObject(target.boards)) fail(where + '.boards must be an object')
     for (const [id, board] of Object.entries(target.boards)) {
       if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(id) || !isObject(board)) fail(where + '.boards must contain board IDs mapped to objects')
-      for (const key of Object.keys(board)) if (!['build', 'cssDevicePixelRatio', 'defines', 'buttons', 'psram', 'flashFreq', 'display', 'sdkconfig'].includes(key)) fail(`Unknown setting ${where}.boards.${id}.${key}`)
+      for (const key of Object.keys(board)) if (!['build', 'cssDevicePixelRatio', 'defines', 'buttons', 'psram', 'flashFreq', 'display', 'sdkconfig', ...(platform === 'esp32' || platform === 'rp2350' ? ['overclock'] : [])].includes(key)) fail(`Unknown setting ${where}.boards.${id}.${key}`)
+      if (board.overclock !== undefined) validateOverclock(board.overclock, where + '.boards.' + id + '.overclock')
       if (platform === 'esp32') validateLayerCache(board.display, where + '.boards.' + id)
       boardDefines(board.defines, where + '.boards.' + id + '.defines')
       flatten(board.build, where + '.boards.' + id + '.build')
@@ -177,7 +184,10 @@ export function normalizePsramMode(value) {
   return mode
 }
 
-export function resolveBuildConfig({ app, platform, board = '', targetsRoot = '', targetBase = '', targetDefinition = '', env = {}, capabilities }) {
+/**
+ * @param {{ app?: object | null, platform: string, board?: string, targetsRoot?: string, targetBase?: string, targetDefinition?: string, env?: Record<string, string | undefined>, capabilities?: object, boardContext?: object }} input
+ */
+export function resolveBuildConfig({ app, platform, board = '', targetsRoot = '', targetBase = '', targetDefinition = '', env = {}, capabilities, boardContext }) {
   assertNoBuildEnvironment(env)
   const manifest = app?.manifest || {}
   validateBuildManifest(manifest)
@@ -200,7 +210,7 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
         }
         fail(`${origin}.${key} is not supported by ${board || platform}; it would have no effect`)
       }
-      const alias = key === 'renderer.framebuffer' && raw.renderer.bandedUi !== undefined
+      const alias = key === 'renderer.framebuffer' && raw?.renderer?.bandedUi !== undefined
       if (user && alias) console.warn(`${origin}.renderer.bandedUi is deprecated. Use renderer.framebuffer = "${value}" instead.`)
       flat[key] = value
       origins[key] = origin + '.' + (alias ? 'renderer.bandedUi' : key)
@@ -213,9 +223,9 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
   // a mode. Read the same board definition for inspection and compilation.
   let panelInterface
   let automaticFramebuffer = 'full'
+  const registry = path.join(targetsRoot, 'targets.json')
+  const entry = targetsRoot && fs.existsSync(registry) ? JSON.parse(fs.readFileSync(registry, 'utf8'))[board] : null
   if (supported.has('renderer.framebuffer')) {
-    const registry = path.join(targetsRoot, 'targets.json')
-    const entry = targetsRoot && fs.existsSync(registry) ? JSON.parse(fs.readFileSync(registry, 'utf8'))[board] : null
     const file = targetDefinition || (entry?.definition && path.resolve(targetsRoot, entry.definition))
     const definition = file ? JSON.parse(fs.readFileSync(file, 'utf8')) : null
     panelInterface = definition?.chips?.display?.interface
@@ -241,6 +251,9 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
   }
   const target = isObject(manifest.targets?.[platform]) ? manifest.targets[platform] : {}
   const boardOverride = target.boards?.[board] || {}
+  const profile = catalog.boards?.[board]?.overclock ?? catalog.clockProfiles?.[entry?.clockProfile]
+  const overclock = platform === 'esp32' || platform === 'rp2350'
+    ? resolveOverclock(platform, board, profile, target, boardOverride, boardContext) : undefined
   apply(manifest.build, 'gea.build', true, true)
   apply(target.build, 'gea.targets.' + platform + '.build', true, true)
   apply(boardOverride.build, 'gea.targets.' + platform + '.boards.' + board + '.build', true)
@@ -251,6 +264,8 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
   const selectedDefines = [...(app?.defines || []).filter(define => !overridden.has(define.split('=')[0])), ...overrides]
   for (const define of selectedDefines) {
     const [name, ...rest] = define.split('=')
+    if (platform === 'rp2350' && ['GEA_RP2350_SYS_CLOCK_KHZ', 'GEA_RP2350_VREG_VOLTAGE'].includes(name))
+      fail(name + ' is controlled by overclock.clockSpeeds.cpu')
     if (name === 'GEA_CPP_MINIMAL_GLOBAL_OBJECT' || name === 'GEA_EMBEDDED_NUMBER_F32') fail(`${name} is obsolete and has no active consumer; remove it from gea.defines`)
     if (['GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT', 'GEA_EMBEDDED_FULL_BOOT_SERVICES'].includes(name)) fail(`${name} is inferred from app capabilities; remove it from gea.defines`)
     const key = macros.get(name)
@@ -277,6 +292,10 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
     if (!spec.macro) continue
     const encoded = spec.encode ? spec.encode(value) : typeof value === 'boolean' ? Number(value) : value
     if (encoded !== undefined) managedDefines.push(`${spec.macro}=${encoded}`)
+  }
+  if (platform === 'rp2350' && overclock) {
+    managedDefines.push('GEA_RP2350_SYS_CLOCK_KHZ=' + overclock.clockSpeeds.cpu * 1000)
+    if (overclock.regulatorMillivolts) managedDefines.push('GEA_RP2350_VREG_VOLTAGE=VREG_VOLTAGE_1_20')
   }
   // Resolve the display option here so gea config and firmware builds agree.
   if (platform === 'esp32') {
@@ -319,12 +338,12 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
       if (!defines.some(define => define.startsWith(name + '='))) defines.push(name + '=1')
     }
   }
-  return { platform, board, inferred, settings: unflatten(flat), origins, inapplicable, defines, managedDefines, cssDevicePixelRatio, cssDevicePixelRatioOrigin: cssOrigin, ...(selectedCapabilities && { capabilities: selectedCapabilities }) }
+  return { platform, board, ...(overclock && { overclock }), inferred, settings: unflatten(flat), origins, inapplicable, defines, managedDefines, cssDevicePixelRatio, cssDevicePixelRatioOrigin: cssOrigin, ...(selectedCapabilities && { capabilities: selectedCapabilities }) }
 }
 
 function inferRuntime(app, platform, capabilities, target) {
   let reason = 'target does not implement the canvas-only runtime'
-  if (target?.canvasOnly) {
+  if (target?.canvasOnly && capabilities) {
     const features = capabilities?.features || []
     const proofs = features.filter(f => f.startsWith('runtime-analysis-'))
     const native = app?.manifest || {}
@@ -332,7 +351,7 @@ function inferRuntime(app, platform, capabilities, target) {
     const extensionKeys = ['nativeSources', 'nativeLibraries', 'nativeIncludeDirectories', 'nativeSystemLibraries', 'nativeResources', 'frameworks', 'componentDirs', 'componentRequires', 'linkOptions', 'compilerPlugins']
     if (!proofs.length || proofs.some(p => p !== 'runtime-analysis-v1')) reason = 'no supported complete runtime analysis'
     else if (!features.includes('runtime-canvas-only')) reason = 'app requires the full runtime or source analysis is inconclusive'
-    else if (extensionKeys.some(key => native[key]?.length || platformNative[key]?.length) || Object.keys(platformNative.nativeResources || {}).length) reason = 'native extensions cannot be proven independent of the UI and services'
+    else if (extensionKeys.some(key => Array.isArray(native[key]) && native[key].length || Array.isArray(platformNative[key]) && platformNative[key].length) || Object.keys(platformNative.nativeResources || {}).length) reason = 'native extensions cannot be proven independent of the UI and services'
     else if (capabilities.network || capabilities.ble || capabilities.audio || (capabilities.bindings || []).some(b => b !== 'display')) reason = 'app requires host services outside the canvas runtime'
     else return { runtime: { mode: 'canvas', reason: 'complete source analysis proves direct display drawing without UI or host services' } }
   }
@@ -359,6 +378,8 @@ export function renderBuildCmake(resolved) {
   for (const [key, value] of Object.entries(flatten(resolved.settings, 'resolved build'))) {
     lines.push(`set(${buildVariable(key)} "${typeof value === 'boolean' ? Number(value) : value}")`)
   }
+  // A normal CMake variable is scoped to this configure, unlike a sticky cache entry.
+  if (resolved.overclock?.clockSpeeds.display) lines.push(`set(GEA_CUSTOM_QSPI_PCLK_HZ ${resolved.overclock.clockSpeeds.display * 1_000_000})`)
   lines.push(`set(GEA_APP_CANVAS_ONLY "${Number(resolved.inferred?.runtime.mode === 'canvas')}")`)
   if (resolved.capabilities) lines.push('set(GEA_APP_CAPABILITY_ANALYSIS_VERSION 1)')
   for (const [name, enabled] of Object.entries(resolved.capabilities || {})) {
@@ -385,7 +406,7 @@ export function writeBuildConfig(buildDir, resolved, { capabilityDependencyDirec
 
 // Script-based native targets receive the same resolved file as CMake targets.
 // The path is an internal handoff; option values are never inherited from env.
-export function nativeScriptBuildEnv(app, platform, env, { dryRun = false, buildDir, board = '', targetsRoot = '' } = {}) {
+export function nativeScriptBuildEnv(app, platform, env, { dryRun = false, buildDir = '', board = '', targetsRoot = '' } = {}) {
   if (!targetsRoot) {
     targetsRoot = env.GEA_TARGETS_ROOT || resolveInstalledPackageDir('@geastack/targets', app.root)
   }

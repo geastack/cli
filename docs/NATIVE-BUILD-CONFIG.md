@@ -4,6 +4,69 @@ Applications declare build choices in package.json. An app ID selects an app; it
 never selects compiler flags, a framework slice, renderer shortcuts, or a pixel
 ratio.
 
+## Board clock profiles
+
+Set `overclock` on an alias in `~/.geastack/boards.json` or the project's
+`.gea/boards.json` to choose a default for that device. For example, add
+`"overclock": true` next to the alias's existing `target` and `transports`.
+Keep the USB identity and transport settings in place.
+
+An application can override that choice in its `package.json`.
+
+```json
+{
+  "gea": {
+    "targets": {
+      "esp32": {
+        "boards": {
+          "esp32-s3-touch-amoled-2.06": {
+            "overclock": true
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+The app's board setting wins over `gea.targets.<platform>.overclock`, which wins
+over the alias. The first explicit setting replaces the whole profile.
+Use `esp32` or `rp2350` for the platform. `false` selects stock speeds.
+Overclocking is off by default on every board. With all three settings omitted,
+RP2350 runs at 150 MHz without a voltage increase.
+Use `gea config --board amoled-2 --app bouncing-balls-jsx` to see the winning
+source, profile status and frequencies in MHz.
+
+`true` selects the tested AMOLED 2.06 profile or the existing RP2350
+performance profile. It fails on boards without an automatic profile.
+For explicit frequencies the equivalent value on the Waveshare 2.06 is
+`{ "clockSpeeds": { "cpu": 240, "psram": 120, "flash": 120, "display": 80 } }`.
+Missing clocks use the board's stock values. The supported flash and PSRAM
+pairs are 80/80 and 120/120. CPU and display remain at 240 and 80 MHz.
+Unsupported profiles and combinations fail before flashing. Remove conflicting
+`flashFreq`, `psram` and app sdkconfig clock overrides first.
+
+Octal PSRAM at 120 MHz is experimental. The CLI enables temperature
+compensation and flash high-performance mode. Test the device across its
+expected temperature range before relying on this profile.
+
+| Target | Stock MHz (CPU / PSRAM / flash) | Explicit alternative in MHz |
+| --- | --- | --- |
+| M5Paper (ESP32) | 240 / 40 / 40 | PSRAM and flash 80 together |
+| ESP32-S3 | 240 / 80 / 80 | PSRAM and flash 120 together, except QEMU |
+| ESP32-P4 before revision 3 | 360 / 200 / 80 (40 MHz flash on the generic base) | CPU 400 |
+| ESP32-P4 revision 3 | 400 / 200 / 80 | PSRAM 250 |
+| ESP32-S31 | 320 / 250 / 80 | Stock only |
+| RP2350 | CPU 150 | CPU 300 at 1.20 V |
+
+Explicit increases on ESP32 boards other than the tested AMOLED 2.06
+are experimental. For example, on CoreP4X set
+`"overclock": { "clockSpeeds": { "psram": 250 } }`.
+For RP2350 set `"overclock": false` for the SDK's 150 MHz clock, or
+`"overclock": { "clockSpeeds": { "cpu": 300 } }` for the legacy profile.
+The profile owns the regulator setting. Do not pass raw system clock or
+regulator defines.
+
 ## Precedence and inspection
 
 Settings merge by leaf, in this order:

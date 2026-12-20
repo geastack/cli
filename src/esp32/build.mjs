@@ -10,7 +10,7 @@ import { deflateRawSync } from 'node:zlib'
 import { geastackHome } from '../boards/config.mjs'
 import { loadChipCatalogFromDir, writeCustomTarget } from '../boards/custom-target.mjs'
 import { resolveButtons, writeButtonsHeader } from '../boards/buttons.mjs'
-import { CliError, ExitCode, fail } from '../errors.mjs'
+import { CliError, ExitCode } from '../errors.mjs'
 import { appCmakeMeta, appCmakeLdFragments, appTargetConfig, appTargetPaths, findAppById } from '../manifest.mjs'
 import { quietSteps, runQuiet } from '../run.mjs'
 import { resolveAppCapabilities, withRendererFeatureDefines } from './capabilities.mjs'
@@ -31,6 +31,10 @@ import { onPath } from '../toolchain.mjs'
 // sdkconfig must say, which capabilities the firmware links, and when a
 // reconfigure is actually needed.
 
+import { applyClocks, verifyClocks } from './overclock.mjs'
+function fail(message, code) {
+  throw Object.assign(new CliError('ERROR: ' + message), { exitCode: code })
+}
 function safePathFragment(value) {
   return String(value).replace(/[^A-Za-z0-9_.-]/g, '_')
 }
@@ -141,7 +145,7 @@ function linkedBinaryDirs(dir, env) {
   if (existsSync(appBuilds) && !linkTarget(appBuilds)) {
     for (const entry of readdirSync(appBuilds)) candidates.push(path.join(appBuilds, entry))
   }
-  return candidates.map(linkTarget).filter((target) => target && windowsPathKey(target).startsWith(root))
+  return candidates.map(linkTarget).filter((target) => target !== null && windowsPathKey(target).startsWith(root))
 }
 
 export function buildImages(buildDir) {
@@ -157,9 +161,9 @@ export function requireEspIdf(env, log, selection = null) {
   const defaultVersion = espIdfVersionForTarget(selection)
   let idf
   try {
-    idf = activateEspIdf({ env, log, defaultVersion })
+    idf = activateEspIdf({ env, log: (message = "") => log(message), defaultVersion })
   } catch (error) {
-    fail(error.message, ExitCode.missingDependency)
+    fail((error instanceof Error ? error.message : String(error)), ExitCode.missingDependency)
   }
   if (!idf) {
     fail(
@@ -347,7 +351,7 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
       ...(boardWireless.busWidth === 4 ? { [`D2_${bus}_${slot}`]: 'd2', [`D3_${bus}_${slot}`]: 'd3' } : {})
     }
     for (const [name, key] of Object.entries(pins)) {
-      if (boardWireless.pins[key] >= 0) board(`CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_${name}`, String(boardWireless.pins[key]))
+      if ((boardWireless.pins[key] ?? -1) >= 0) board(`CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_${name}`, String(boardWireless.pins[key]))
     }
   }
 
@@ -628,6 +632,9 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
 
 // Resolves every input of an ESP32 build without running it: build dir,
 // sdkconfig, generated headers, cache arguments and the child environment.
+/**
+ * @param {{ ctx: object, selection: object, app?: object | null, env?: Record<string, string | undefined>, log?: (message?: string) => void, bleOta?: boolean, dryRun?: boolean }} input
+ */
 export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env || process.env, log = () => {}, bleOta = false, dryRun = false }) {
   if (!selection.targetDir || !existsSync(path.join(selection.targetDir, 'CMakeLists.txt'))) {
     fail(`ESP32 target '${selection.target}' has no project directory (${selection.targetDir || 'unset'}). Is @geastack/targets installed?`, ExitCode.missingDependency)
@@ -659,7 +666,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   // Console-created native nodes require the retained runtime even when the
   // app's original source could use the direct-canvas specialization.
   const buildCapabilities = env.GEA_NATIVE_DEBUGGER === '1' ? { ...capabilities, features: capabilities.features.filter(f => !f.startsWith('runtime-analysis-')) } : capabilities
-  const resolvedBuild = resolveBuildConfig({ app: env.GEA_NATIVE_DEBUGGER === '1' ? appForNativeDebugger(app, 'esp32') : app, platform: 'esp32', board: selection.target, targetBase: selection.targetBase, targetDefinition: selection.targetDefinition, targetsRoot: ctx.targetsRoot, env, capabilities: buildCapabilities })
+  const resolvedBuild = resolveBuildConfig({ app: app && env.GEA_NATIVE_DEBUGGER === '1' ? appForNativeDebugger(app, 'esp32') : app, platform: 'esp32', board: selection.target, boardContext: { ctx, boardName: selection.boardName }, targetBase: selection.targetBase, targetDefinition: selection.targetDefinition, targetsRoot: ctx.targetsRoot, env, capabilities: buildCapabilities })
   const idfTarget = selection.idfTarget || 'esp32s3'
   const buildDir = esp32BuildDir(ctx, selection, app?.id, env)
   // Everything CMake is told about -- its binary directory and the files the
@@ -672,7 +679,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   // the board's. IDF reads a ';'-separated SDKCONFIG_DEFAULTS list in order, so
   // the app's file is last and wins wherever the two disagree.
   const appEsp32Config = app ? appTargetConfig(app, 'esp32', selection.target) : null
-  const appSdkconfigFile = appEsp32Config?.sdkconfig ? path.join(app.root, appEsp32Config.sdkconfig) : ''
+  const appSdkconfigFile = app && appEsp32Config?.sdkconfig ? path.join(app.root, appEsp32Config.sdkconfig) : ''
   // gea.targets.esp32.display: the RGB panel pipeline an app opts into.
   //   copyBack: 'dma'  the strip copy-back runs on GDMA, freeing the worker core;
   //                    it cannot wait out bounce refills, so partial UI repaints tear
@@ -691,7 +698,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
     if (appDisplay.present === 'async') resolvedBuild.defines.push('GEA_EMBEDDED_DISPLAY_ASYNC_PRESENT=1')
     else if (appDisplay.present && appDisplay.present !== 'sync') throw new Error(`gea.targets.esp32.display.present must be 'sync' or 'async', not '${appDisplay.present}'.`)
   }
-  const { file: sdkconfigFile, defaultsFile, regenerated } = prepareBuildLocalSdkconfig(selection.targetDir, binaryDir, appSdkconfigFile)
+  const { file: sdkconfigFile, defaultsFile, regenerated } = prepareBuildLocalSdkconfig(selection.targetDir, binaryDir, appSdkconfigFile, JSON.stringify(resolvedBuild.overclock?.clockSpeeds))
   if (regenerated) log('sdkconfig defaults changed; the generated sdkconfig was rebuilt from them')
   log(`Using ESP32 target '${selection.target}' at ${selection.targetDir} (idf=${idfTarget} chip=${selection.esptoolChip || idfTarget} flash=${selection.flashSize})`)
 
@@ -790,7 +797,7 @@ function runAppPrebuild(app, config, { dryRun, log }) {
   log(`App prebuild: ${config.prebuild}`)
   if (dryRun) return
   const result = spawnSync(config.prebuild, { cwd: app.root, shell: true, stdio: 'inherit' })
-  if (result.error) throw new CliError(`App prebuild failed to start: ${result.error.message}`, ExitCode.buildFailed)
+  if (result.error) fail(`App prebuild failed to start: ${result.error.message}`, ExitCode.buildFailed)
   if (result.status !== 0) {
     fail(`App prebuild exited ${result.status}: ${config.prebuild}`, ExitCode.buildFailed)
   }
@@ -948,7 +955,7 @@ function preparePartitions(app, config, buildDir, targetId) {
     generateWifiConfig(app.root, path.join(binaryDir, 'apps', app.id, 'wifi_config.h'))
   }
 
-  applySdkconfigPolicy(new Sdkconfig(sdkconfigFile, defaultsFile, appSdkconfigFile), {
+  const sdkconfig = applySdkconfigPolicy(new Sdkconfig(sdkconfigFile, defaultsFile, appSdkconfigFile), {
     selection,
     app,
     capabilities,
@@ -964,11 +971,13 @@ function preparePartitions(app, config, buildDir, targetId) {
     boardCache,
     boardChipRevision,
     geappHost
-  }).save()
+  })
+  applyClocks(sdkconfig, resolvedBuild.overclock)
+  sdkconfig.save()
 
   const defaultsArg = [defaultsFile, appSdkconfigFile].filter(Boolean).join(';')
   const sourceSet = app ? listAppSources(app.root) : []
-  return { buildDir, binaryDir, sdkconfigFile, defaultsFile, appSdkconfigFile, defaultsArg, idfArgs, childEnv, capabilities, sourceSet, images: buildImages(buildDir) }
+  return { targetDir: selection.targetDir, overclock: resolvedBuild.overclock, buildDir, binaryDir, sdkconfigFile, defaultsFile, appSdkconfigFile, defaultsArg, idfArgs, childEnv, capabilities, sourceSet, images: buildImages(buildDir) }
 }
 
 // Home's program ABI: what every program shares with Home beyond what its
@@ -1055,7 +1064,7 @@ function writeGeappSdk(ctx, binaryDir, { selection, app, defines, cssDpr, idfPat
   const { abi, defines: sortedDefines, idf, epoch } = geappAbi({
     board: selection.target,
     defines,
-    idfPath,
+    idfPath: idfPath || '',
     epochFile: path.join(ctx.targetsRoot, 'targets', 'esp32', 'geapp', 'abi-epoch.json')
   })
   writeFileSync(path.join(binaryDir, 'geapp-sdk.json'), JSON.stringify({
@@ -1258,6 +1267,7 @@ export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx
     }
   }
 
+  if (!dryRun && prepared.overclock) verifyClocks(readFileSync(prepared.sdkconfigFile, 'utf8'), prepared.overclock)
   publishEsp32Output({ ctx, app, images: prepared.images, output, dryRun, stdout })
   return prepared
 }
@@ -1304,7 +1314,7 @@ export function resolveEsp32Output({ ctx, app, output = '' }) {
   if (output === true) fail('--output needs a file path, e.g. --output build/firmware.bin', ExitCode.usage)
   if (output) return path.resolve(ctx.cwd, output)
   const declared = app ? appTargetConfig(app, 'esp32').output : ''
-  return declared ? path.join(app.root, declared) : ''
+  return declared && app ? path.join(app.root, declared) : ''
 }
 
 export function publishEsp32Output({ ctx, app, images, output = '', dryRun = false, stdout = console.log }) {

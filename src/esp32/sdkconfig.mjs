@@ -8,7 +8,7 @@ import path from 'node:path'
 // stale target-root sdkconfig old builds left behind. The file starts empty:
 // a partial sdkconfig is valid Kconfig input and IDF fills everything else
 // from sdkconfig.defaults on the first configure.
-export function prepareBuildLocalSdkconfig(targetDir, buildDir, appDefaultsFile = '') {
+export function prepareBuildLocalSdkconfig(targetDir, buildDir, appDefaultsFile = '', clockSignature = '') {
   const normalized = path.normalize(buildDir)
   if (!buildDir || normalized === '..' || normalized.startsWith(`..${path.sep}`) || normalized.split(path.sep).includes('..')) {
     throw new Error(`Invalid ESP32 build directory: ${buildDir}`)
@@ -26,6 +26,7 @@ export function prepareBuildLocalSdkconfig(targetDir, buildDir, appDefaultsFile 
   const stamp = `${file}.inputs`
   const inputs = createHash('sha256')
     .update(readFileSync(defaultsFile))
+    .update(clockSignature)
     .update('\0')
     .update(appDefaultsFile && existsSync(appDefaultsFile) ? readFileSync(appDefaultsFile) : Buffer.alloc(0))
     .digest('hex')

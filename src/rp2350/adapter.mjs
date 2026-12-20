@@ -120,7 +120,7 @@ export function rp2350BuildDir(ctx, selection) {
 }
 
 export function buildRp2350({ ctx, selection, app = null, env, dryRun = false, stdout, stderr, configureOnly = false }) {
-  const resolvedBuild = resolveBuildConfig({ app, platform: 'rp2350', board: selection.target, targetBase: selection.targetBase, targetsRoot: ctx.targetsRoot, env })
+  const resolvedBuild = resolveBuildConfig({ app, platform: 'rp2350', board: selection.target, boardContext: { ctx, boardName: selection.boardName }, targetBase: selection.targetBase, targetsRoot: ctx.targetsRoot, env })
   const toolEnv = prepareArmToolchain(env, stderr)
   const cmake = cmakeBinary(toolEnv)
   const buildDir = rp2350BuildDir(ctx, selection)
