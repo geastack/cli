@@ -9,7 +9,7 @@ import test from 'node:test'
 
 import { appCmakeMeta, appSummary, normalizeApp, validateApp } from '../src/manifest.mjs'
 
-function write(file: string): void {
+function write(file) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, '')
 }
@@ -38,5 +38,5 @@ test('a board native source that does not exist is refused', (t) => {
 
   const app = normalizeApp(root, { name: 'fixture', gea: { entry: 'index.ts', targets: { esp32: { nativeSources: ['native/missing.cpp'] } } } })
 
-  assert.ok(validateApp(app).some((error: string) => error.includes('gea.targets.esp32.nativeSources entry does not exist')))
+  assert.ok(validateApp(app).some((error) => error.includes('gea.targets.esp32.nativeSources entry does not exist')))
 })
