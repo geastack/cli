@@ -233,6 +233,9 @@ export function capabilitiesFromAnalysis(app, analysis) {
     bleApi: bindings.has('ble'),
     audio: bindings.has('audio'),
     camera: bindings.has('camera'),
+    // The app-facing I2C bus and deep sleep. An analyzer without the marker,
+    // or one that could not see every source, keeps the device I/O host.
+    deviceIo: !features.has('device-io-analysis-v1') || bindings.has('i2c') || bindings.has('power'),
     // getUserMedia keeps echoCancellation on unless the app sets it false.
     // The analyzer reports an opt-out only when every microphone request
     // disables it; older analyzers never report one and keep the old rule.

@@ -941,6 +941,7 @@ function preparePartitions(app, config, buildDir, targetId) {
       `-DGEA_EMBEDDED_CAPABILITY_AUDIO=${capabilities.audio ? 1 : 0}`,
       `-DGEA_EMBEDDED_CAPABILITY_WEBSOCKET=${capabilities.websocket ? 1 : 0}`,
       `-DGEA_EMBEDDED_CAPABILITY_CAMERA=${capabilities.bindings.includes('camera') ? 1 : 0}`,
+      `-DGEA_EMBEDDED_CAPABILITY_DEVICE_IO=${capabilities.deviceIo === false ? 0 : 1}`,
       `-DGEA_EMBEDDED_CAPABILITY_RTC=${rtcUsed ? 1 : 0}`,
       `-DGEA_EMBEDDED_CAPABILITY_H264=${h264Used ? 1 : 0}`
     )
