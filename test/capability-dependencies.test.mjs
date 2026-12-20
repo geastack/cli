@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { capabilitiesFromAnalysis } from '../src/esp32/capabilities.mjs'
 import { selectDependencies } from '../src/esp32/dependencies.mjs'
-import { resolveBuildConfig } from '../src/build-config.mjs'
+import { renderBuildCmake, resolveBuildConfig } from '../src/build-config.mjs'
 
 test('camera and AEC are inferred independently of ordinary audio playback', () => {
   const app = { packageJson: {} }
@@ -70,4 +70,27 @@ test('each build keeps its own managed components behind the project link', asyn
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('either radio binding selects RadioLib independently of the app ID', () => {
+  const catalog = { RadioLib: { when: ['lora'], dependency: { version: 'pinned' } } }
+  for (const [id, bindings, enabled] of [
+    ['radio-check', ['display'], false],
+    ['renamed', ['lora'], true],
+    ['another', ['lorawan'], true],
+    ['both', ['lora', 'lorawan'], true],
+  ]) {
+    const app = { id, manifest: {}, packageJson: {} }
+    const capabilities = capabilitiesFromAnalysis(app, { bindings, features: [] })
+    const config = resolveBuildConfig({ app, platform: 'esp32', capabilities })
+    assert.equal(config.capabilities.lora, enabled)
+    assert.equal(Boolean(selectDependencies(catalog, config.capabilities).RadioLib), enabled)
+    assert.ok(renderBuildCmake(config).includes('GEA_EMBEDDED_CAPABILITY_LORA ' + Number(enabled)))
+  }
+})
+
+test('native RadioLib consumers retain the board driver without a TypeScript import', () => {
+  const app = { manifest: { targets: { esp32: { componentRequires: ['RadioLib'] } } } }
+  const config = resolveBuildConfig({ app, platform: 'esp32', capabilities: { bindings: [] } })
+  assert.equal(config.capabilities.lora, true)
 })

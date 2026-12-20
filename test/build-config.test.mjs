@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test, { after } from 'node:test'
 import { normalizeApp } from '../src/manifest.mjs'
-import { resolveBuildConfig, renderBuildCmake, validateBuildManifest, writeBuildConfig, nativeScriptBuildEnv } from '../src/build-config.mjs'
+import { resolveAppBuildConfig, resolveBuildConfig, renderBuildCmake, validateBuildManifest, writeBuildConfig, nativeScriptBuildEnv } from '../src/build-config.mjs'
 import { prepareEsp32Build } from '../src/esp32/build.mjs'
 import { createFixture, writeJson } from './helpers/fixture.mjs'
 import { createContext } from '../src/context.mjs'
@@ -247,6 +247,25 @@ test('gea config uses the same resolver as real ESP32 preparation', async (t) =>
   assert.deepEqual(reported, built)
   assert.ok(prepared.idfArgs.some(arg => arg.startsWith('-DGEA_BUILD_CONFIG_HASH=')))
   assert.match(prepared.childEnv.GEA_EMBEDDED_APP_DEFINES, /GEA_EMBEDDED_SUBTREE_REVEAL_CHECK=0/)
+})
+
+test('external radio apps use the build project analyzer for config and firmware', t => {
+  const project = createFixture(t)
+  const external = createFixture(t)
+  const compiler = path.join(project.installed('compiler'), 'dist/cli.js')
+  fs.writeFileSync(compiler, fs.readFileSync(compiler, 'utf8').replace('bindings=audio;fetch', 'bindings=lorawan'))
+  const ctx = createContext(parseArgs([]), project.env, project.appDir)
+  const pkg = JSON.parse(fs.readFileSync(path.join(external.appDir, 'package.json'), 'utf8'))
+  const app = normalizeApp(external.appDir, pkg)
+  const selection = { target: 'esp32-s3-touch-amoled-2.06', targetDir: project.esp32Target }
+  const reported = resolveAppBuildConfig({ app, platform: 'esp32', board: selection.target, boardContext: { ctx } })
+  assert.equal(reported.capabilities.lora, true)
+  for (const check of [true, false]) {
+    const env = { ...project.env, ...(check && { GEA_JOIN_CHECK: '1' }) }
+    const prepared = prepareEsp32Build({ ctx, selection, app, env, dryRun: true })
+    assert.deepEqual(prepared.capabilities.bindings, reported.capabilities.bindings)
+    assert.ok(prepared.idfArgs.includes('-DGEA_JOIN_CHECK=' + Number(check)))
+  }
 })
 
 test('board build glue has no example-name conditionals or named optimization presets', integration, () => {

@@ -944,6 +944,9 @@ function preparePartitions(app, config, buildDir, targetId) {
       `-DGEA_EMBEDDED_CAPABILITY_RTC=${rtcUsed ? 1 : 0}`,
       `-DGEA_EMBEDDED_CAPABILITY_H264=${h264Used ? 1 : 0}`
     )
+    // Include the single-channel lab switch in the configure signature so
+    // removing it restores normal joins on an incremental build.
+    if (capabilities.lora) idfArgs.push(`-DGEA_JOIN_CHECK=${env.GEA_JOIN_CHECK === '1' ? 1 : 0}`)
     // IDF's MINIMAL_BUILD component-requirements pass runs before normal
     // CMake cache propagation; environment values stay visible there, so
     // conditional components such as bt enter the dependency graph.

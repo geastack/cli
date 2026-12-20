@@ -327,6 +327,8 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
   defines.push(...managedDefines)
   const selectedCapabilities = capabilities && {
     ...capabilities,
+    lora: (capabilities.bindings || []).some(binding => binding === 'lora' || binding === 'lorawan') ||
+      (platform === 'esp32' && Array.isArray(target.componentRequires) && target.componentRequires.includes('RadioLib')),
     aec: Boolean(capabilities.audio && (defines.includes('GEA_AUDIO_ECHO_CANCELLATION=1') ||
       (capabilities.aec && !defines.includes('GEA_AUDIO_ECHO_CANCELLATION=0')))),
     rtc: capabilities.network && (capabilities.bindings || []).includes('rtc'),
@@ -364,7 +366,9 @@ export function resolveAppBuildConfig(input) {
   const { app, platform, env = {} } = input
   let capabilities = input.capabilities
   if (!capabilities && app?.runtime === 'gea' && ['esp32', 'web'].includes(platform)) {
-    capabilities = resolveAppCapabilities({
+    // External apps can have a different plugin installed beside their sources.
+    // Inspect them with the same project toolchain as prepareEsp32Build.
+    capabilities = resolveAppCapabilities(input.boardContext?.ctx ?? {
       compilerPackageDir: env.GEA_COMPILER_DIR || resolveInstalledPackageDir('@geastack/compiler', app.root),
       pluginPackageDir: env.GEA_PLUGIN_DIR || resolveInstalledPackageDir('@geastack/geatsc-plugin-gea', app.root),
       env,
