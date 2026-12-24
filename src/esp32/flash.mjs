@@ -92,14 +92,16 @@ LP_WDT = 0x20801000            # DR_REG_LP_WDT_BASE
 esp.write_reg(LP_SYS_CTRL, 0, FORCE_DOWNLOAD_BOOT)
 esp.write_reg(LP_WDT + 0x18, 0x50D83AA1)                           # unlock
 esp.write_reg(LP_WDT + 0x4, 2000)                                  # stage 0 timeout
-esp.write_reg(LP_WDT + 0x0, (1 << 31) | (4 << 28) | (1 << 8) | 2)  # enable, stage 0 = RTC_WDT_STG_SEL_RESET_RTC
+# Stage 0 action 5, as esptool has it: with 4 (reset system and RTC) a DesKnob
+# stays silent in the downloader.
+esp.write_reg(LP_WDT + 0x0, (1 << 31) | (5 << 28) | (1 << 8) | 2)
 esp.write_reg(LP_WDT + 0x18, 0)                                    # lock
 print("Hard resetting with a watchdog...", flush=True)
 time.sleep(0.5)
 os._exit(0)  # never close the port: the DTR drop would reset the chip first
 `
 
-const S31_POWER_CYCLE = 'Press POWER twice (off, then on) to start the app: an ESP32-S31 board does not come back on USB from the ROM downloader without a power cycle.'
+const S31_POWER_CYCLE = 'If the app does not start, turn the board off and on: a Mosaico does not come back from the ROM downloader by itself.'
 
 function esptoolInvocation(idf, options, flashPort, args) {
   if (!options.s31FullReset) return esptoolCommand(idf, ['-p', flashPort, ...args])
