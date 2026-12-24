@@ -528,7 +528,7 @@ export async function screenshotCommand(ctx, parsed, rest, options) {
 const devctlUsage = `gea devctl <verb> [args] [--board <alias>] [--transport auto|usb|wifi]
 
 Verbs (USB, GEADEV protocol):
-  ping | app | state | mem | boardinfo | summary | flushstats | i2cscan | netdiag | taskstats | reboot
+  ping | app | state | mem | boardinfo | summary | flushstats | panel | i2cscan | netdiag | taskstats | reboot
   node <class>            hit <x> <y>            tap <x> <y> [holdMs]
   drag <x1> <y1> <x2> <y2> [steps] [delayMs]      swipe <x> <y1> <y2>
   back [delayMs]          key <code>             notify <text>
@@ -600,7 +600,7 @@ export async function devctlCommand(ctx, parsed, rest, options) {
     options.stdout(devctlUsage)
     return verb ? 0 : ExitCode.usage
   }
-  const selection = selectBoard(ctx, parsed, {})
+  const selection = selectBoard(ctx, parsed, { usbPort: verb === 'read-flash' })
   if (verb === 'read-flash') {
     if (selection.adapter !== 'esp32-idf' || args.length !== 3) fail('devctl read-flash <offset> <size> <file> needs an ESP32 board.', ExitCode.usage)
     const offset = Number(args[0])
@@ -610,7 +610,7 @@ export async function devctlCommand(ctx, parsed, rest, options) {
     const idf = requireEspIdf(env, options.stdout, selection)
     const opts = flashOptions(idf.env, { idf, selection, baud: option(parsed, 'flash-baud', '') })
     const destination = path.resolve(ctx.cwd, args[2])
-    await runEsptoolOverUsb({ idf, selection, options: opts, env: idf.env, logDir: path.dirname(destination), verbose: true, stdout: options.stdout, stderr: options.stderr, args: ['--chip', selection.esptoolChip || selection.idfTarget || 'esp32s3', '--before', opts.before, '--after', opts.after, '-b', opts.baud, ...(option(parsed, 'stub') === false ? ['--no-stub'] : []), 'read-flash', String(offset), String(size), destination] })
+    await runEsptoolOverUsb({ idf, selection, port: selection.port, options: opts, env: idf.env, logDir: path.dirname(destination), verbose: true, stdout: options.stdout, stderr: options.stderr, args: ['--chip', selection.esptoolChip || selection.idfTarget || 'esp32s3', '--before', opts.before, '--after', opts.after, '-b', opts.baud, ...(option(parsed, 'stub') === false ? ['--no-stub'] : []), 'read-flash', String(offset), String(size), destination] })
     return 0
   }
   // Display knobs answer on both transports, so they follow the board's own
@@ -643,6 +643,7 @@ export async function devctlCommand(ctx, parsed, rest, options) {
       case 'state': print(await geadev.state(d)); break
       case 'mem': print(await geadev.mem(d)); break
       case 'summary': print(await geadev.summary(d)); break
+      case 'panel': print(await d.command('GEADEV PANEL', ['GEADEV:PANEL'])); break
       case 'boardinfo': print(await d.command('GEADEV BOARDINFO', ['GEADEV:BOARDINFO'])); break
       case 'flushstats': print(await d.command('GEADEV FLUSHSTATS', ['GEADEV:FLUSHSTATS'])); break
       case 'i2cscan': print(await geadev.i2cScan(d)); break
