@@ -30,6 +30,14 @@ This shortened list illustrates the schema; use the panel manufacturer's complet
 
 Offsets apply to both ESP-IDF bitmap draws and Gea's streamed address windows. They are added once; they do not change the logical width or height.
 
+## GC9B72 round LCDs
+
+The `gc9b72` binding, for the ESP32-S31, carries its own initialization list and takes these fields under `chips.display`:
+
+- `rotation`: `180` when the glass is mounted upside down. The panel then reads its memory from the last row to the first, so Gea uploads each frame bottom row first to stay ahead of the scan.
+- `pins.backlight` and `backlightPwmHz`: the LCD backlight's PWM pin and rate (25 kHz by default).
+- `tePullUp`: enables the internal pull-up on the tearing-effect input.
+
 Register the profile using a local board entry with `targetDefinition` relative to `.gea/boards.json`, `appPlatform: "esp32"`, and its USB serial identity. Build and flash with `gea flash --board <alias> --app <id>`.
 
 `panel.transferMode` selects `bitmap` (ESP-IDF sets each chunk window), `stream` (RAMWR/RAMWRC continuations), or `cs-held` (data-only continuations with chip select held). Omit it to preserve the base target mode. Use bitmap when reproducing a vendor reference before testing streaming optimizations.

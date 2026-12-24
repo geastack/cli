@@ -55,6 +55,7 @@ expected temperature range before relying on this profile.
 | M5Paper (ESP32) | 240 / 40 / 40 | PSRAM and flash 80 together |
 | ESP32-S3 | 240 / 80 / 80 | PSRAM and flash 120 together, except QEMU |
 | ESP32-P4 before revision 3 | 360 / 200 / 80 (40 MHz flash on the generic base) | CPU 400 |
+| VIEWE 7-inch (ESP32-P4 before revision 3) | 320 / 200 / 40 | Stock only |
 | ESP32-P4 revision 3 | 400 / 200 / 80 | PSRAM 250 |
 | ESP32-S31 | 320 / 250 / 80 | Stock only |
 | RP2350 | CPU 150 | CPU 300 at 1.20 V |

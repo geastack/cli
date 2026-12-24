@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { resolveInstalledPackageDir } from './context.mjs'
-import { resolveAppCapabilities } from './esp32/capabilities.mjs'
+import { resolveAppCapabilities, withBoardPeripherals } from './esp32/capabilities.mjs'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { CliError, ExitCode } from './errors.mjs'
@@ -335,6 +335,10 @@ export function resolveBuildConfig({ app, platform, board = '', targetsRoot = ''
     websocket: capabilities.network && (capabilities.bindings || []).includes('websocket'),
     h264: capabilities.network && !defines.includes('GEA_EMBEDDED_H264_UNUSED=1'),
   }
+  // Music arrives at 44.1 kHz from practically every phone; the 16 kHz default
+  // is meant for speech.
+  if (selectedCapabilities?.bluetooth_speaker && !selectedCapabilities.aec && !defines.some(define => define.startsWith('GEA_AUDIO_DEVICE_SAMPLE_RATE=')))
+    defines.push('GEA_AUDIO_DEVICE_SAMPLE_RATE=44100')
   if (selectedCapabilities?.aec) {
     for (const name of ['GEA_AUDIO_ECHO_CANCELLATION', 'GEA_AUDIO_FULL_DUPLEX']) {
       if (!defines.some(define => define.startsWith(name + '='))) defines.push(name + '=1')
@@ -373,6 +377,7 @@ export function resolveAppBuildConfig(input) {
       pluginPackageDir: env.GEA_PLUGIN_DIR || resolveInstalledPackageDir('@geastack/geatsc-plugin-gea', app.root),
       env,
     }, app, { env })
+    if (platform === 'esp32') capabilities = withBoardPeripherals(capabilities, input.targetDefinition ? JSON.parse(fs.readFileSync(input.targetDefinition, 'utf8')) : null)
   }
   return resolveBuildConfig({ ...input, capabilities })
 }

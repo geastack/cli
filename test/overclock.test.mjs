@@ -130,9 +130,10 @@ test('every shipping board resolves its stock and documented clock combinations'
     assert.equal(run().overclock, undefined, id)
     if (profile.tested) assert.equal(run(true).overclock?.status, 'tested')
     else assert.throws(() => run(true), /no tested/, id)
-    const v3 = !!entry.definition && JSON.parse(readFileSync(path.join(catalogRoot, entry.definition), 'utf8')).chipRevision === 3
+    const definition = entry.definition ? JSON.parse(readFileSync(path.join(catalogRoot, entry.definition), 'utf8')) : {}
+    const v3 = definition.chipRevision === 3
     if (entry.idfTarget === 'esp32p4') {
-      assert.equal(profile.defaults.cpu, v3 ? 400 : 360, id)
+      assert.equal(profile.defaults.cpu, definition.cpuFreq ?? (v3 ? 400 : 360), id)
       if (!v3) assert.throws(() => run({ clockSpeeds: { psram: 250 } }), /unsupported psram/, id)
     }
     for (const delta of [{}, ...profile.experimental ?? []]) {
@@ -147,6 +148,29 @@ test('every shipping board resolves its stock and documented clock combinations'
       if (entry.idfTarget !== 'esp32s3') assert.doesNotMatch(config.text, /SPI_FLASH_HPM|SPIRAM_TIMING/)
     }
   }
+})
+
+test('a 320 MHz board reports its own clock and builds on the ESP-IDF 360 MHz setting', { skip: !catalogRoot }, t => {
+  const id = 'esp32-p4-viewe-uep4s070h1024v600c-wba'
+  const entry = JSON.parse(readFileSync(path.join(catalogRoot, 'targets.json'), 'utf8'))[id]
+  const fixture = createFixture(t)
+  const context = {
+    ...createContext(parseArgs([]), {}, fixture.appDir), ...ctx, targetsRoot: catalogRoot,
+    chipsPackageDir: path.join(import.meta.dirname, '../../core/packages/chips')
+  }
+  const pkg = JSON.parse(readFileSync(path.join(fixture.appDir, 'package.json'), 'utf8'))
+  pkg.gea = { ...pkg.gea, targets: { ...pkg.gea?.targets, esp32: { overclock: false } } }
+  const app = normalizeApp(fixture.appDir, pkg)
+  assert.equal(resolveBuildConfig({ app, platform: 'esp32', board: id, targetsRoot: catalogRoot }).overclock?.clockSpeeds.cpu, 320)
+  const prepared = prepareEsp32Build({
+    ctx: context, app, env: { HOME: fixture.root }, dryRun: true,
+    selection: { target: id, targetDir: path.join(catalogRoot, entry.targetPath), targetDefinition: path.join(catalogRoot, entry.definition), idfTarget: entry.idfTarget }
+  })
+  const sdkconfig = readFileSync(prepared.sdkconfigFile, 'utf8')
+  assert.match(sdkconfig, /^CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y$/m)
+  assert.doesNotMatch(sdkconfig, /^CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y$/m)
+  // What ESP-IDF writes back has to pass the check after the build.
+  verifyClocks(sdkconfig + '\nCONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=360\nCONFIG_SPIRAM_SPEED=200\n', prepared.overclock)
 })
 
 test('RP2350 board aliases, explicit app overrides and reserved defines', { skip: !catalogRoot }, () => {

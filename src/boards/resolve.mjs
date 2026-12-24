@@ -208,7 +208,7 @@ export function resolveBoardSelection({
     // The board's USB connector is a USB-UART bridge (e.g. 'ch343') rather than
     // the chip's own USB: flashing and reset go through the bridge's RTS/DTR.
     usbBridge: board?.usbBridge || definition?.usbBridge || targetInfo.usbBridge || '',
-    mainTaskStackSize: board?.mainTaskStackSize || targetInfo.mainTaskStackSize || '',
+    mainTaskStackSize: board?.mainTaskStackSize || definition?.mainTaskStackSize || targetInfo.mainTaskStackSize || '',
     ipcTaskStackSize: board?.ipcTaskStackSize || targetInfo.ipcTaskStackSize || '',
     psramMallocAlwaysInternal: board?.psramMallocAlwaysInternal ?? definition?.psramMallocAlwaysInternal ?? targetInfo.psramMallocAlwaysInternal ?? '',
     consoleBaud: board?.console?.baud ?? definition?.console?.baud ?? targetInfo.console?.baud ?? '',

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { capabilitiesFromAnalysis } from '../src/esp32/capabilities.mjs'
+import { capabilitiesFromAnalysis, withBoardPeripherals } from '../src/esp32/capabilities.mjs'
 import { selectDependencies } from '../src/esp32/dependencies.mjs'
 import { renderBuildCmake, resolveBuildConfig } from '../src/build-config.mjs'
 
@@ -31,6 +31,35 @@ test('microphone capture with echoCancellation: false does not turn on AEC', () 
   // One request that keeps echo cancellation is enough to need it.
   assert.equal(analyzer(['audio-capture-without-echo-cancellation', 'audio-capture-echo-cancellation']).aec, true)
   assert.equal(analyzer(['audio-capture-echo-cancellation']).aec, true)
+})
+
+test('the S31 radios and the USB drive are built only for a board that has them', () => {
+  const app = { packageJson: {} }
+  const knob = { mcu: 'esp32s31', chips: { audio: { driver: 'es8311' } }, storage: { microSD: {} }, usb: { device: 'high-speed' } }
+  const built = (bindings, definition) => {
+    const { ieee802154, usb_drive, bluetooth_speaker, audio } = withBoardPeripherals(capabilitiesFromAnalysis(app, { bindings, features: [] }), definition)
+    return { ieee802154, usb_drive, bluetooth_speaker, audio }
+  }
+  const none = { ieee802154: false, usb_drive: false, bluetooth_speaker: false, audio: false }
+  assert.deepEqual(built([], knob), none)
+  assert.deepEqual(built(['ieee802154', 'usb-drive'], knob), { ...none, ieee802154: true, usb_drive: true })
+  assert.deepEqual(built(['bluetooth-speaker'], knob), { ...none, bluetooth_speaker: true, audio: true })
+  assert.deepEqual(built(['usb-drive'], { ...knob, usb: undefined }), none)
+  assert.deepEqual(built(['bluetooth-speaker'], { ...knob, chips: {} }), none)
+  const all = ['ieee802154', 'usb-drive', 'bluetooth-speaker']
+  assert.deepEqual(built(all, { ...knob, mcu: 'esp32s3' }), none)
+  assert.deepEqual(built(all, null), none)
+  assert.equal(withBoardPeripherals(capabilitiesFromAnalysis(app, { bindings: ['espnow'], features: [] }), null).espnow, true)
+  assert.throws(() => built(['bluetooth-speaker', 'ble'], knob), /one Bluetooth stack per firmware/)
+  assert.equal(built(['bluetooth-speaker', 'ble'], null).bluetooth_speaker, false)
+})
+
+test('a Bluetooth speaker plays at 44.1 kHz unless the app chose a rate', () => {
+  const capabilities = { bluetooth_speaker: true, audio: true }
+  const rates = (defines) => resolveBuildConfig({ app: { manifest: {}, defines }, platform: 'esp32', capabilities })
+    .defines.filter(define => define.startsWith('GEA_AUDIO_DEVICE_SAMPLE_RATE='))
+  assert.deepEqual(rates([]), ['GEA_AUDIO_DEVICE_SAMPLE_RATE=44100'])
+  assert.deepEqual(rates(['GEA_AUDIO_DEVICE_SAMPLE_RATE=48000']), ['GEA_AUDIO_DEVICE_SAMPLE_RATE=48000'])
 })
 
 test('dependency selection excludes unused SDKs without reading environment variables', () => {

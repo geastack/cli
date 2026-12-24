@@ -397,10 +397,32 @@ SETTIME, an app setting the time) is written back to it.
 `ws`/`dout`/`din`) or a bare I2S amplifier (`ns4168`) that takes `bclk`/`ws`/
 `dout`, an optional separate I2S MEMS microphone on `micBclk`/`micWs`/`micDin`,
 and optional `expander.shutdown` / `expander.mute` lines (high = off). The
-amplifier's binding is compiled only into apps that use audio.
+amplifier's binding is compiled only into apps that use audio. A codec whose
+control lines are not on the board's I2C bus names its own with `i2c`
+(`sda`/`scl`). `mclkUnused: true` holds a routed MCLK pin low and clocks the
+codec from BCLK. `micGainDb` (0-42) is the microphone's default gain.
+
+`power` is a gauge or charger chip on I2C, or `adc_battery` (`interface: "adc"`),
+which reads the battery through a divider on `pins.sense`. `dividerMilli` is
+the battery voltage over the pin's, times 1000. This binding is for the
+ESP32-S31.
 
 `storage.microSD` is `sdmmc-1bit` (`clk`/`cmd`/`data0`) or `spi` (`sck`/`mosi`/
-`miso`, and `cs` unless the slot ties chip select active).
+`miso`, and `cs` unless the slot ties chip select active). The `esp32-s31` base
+also takes `sdmmc-4bit`, with `data1`-`data3`.
+
+`usb.device: "high-speed"` says the ESP32-S31's high-speed USB device port is
+wired to a connector. An app shares the memory card there with `UsbDrive`.
+
+`controls.launcherButton.sharedWs2812` says WS2812 LEDs hang on the button's
+pin: `true` for one LED on a line with its own pull-up, or
+`{ "count": 12, "drive": "push-pull" }` for a chain. Apps set them through
+`Led`. The line goes back to being an input after each frame, so the button
+still reads.
+
+`controls.knob` (`kind: "detent-switches"`, `clockwise`/`counterClockwise`) is a
+knob that closes one of two switches per detent. Its steps arrive as rotary
+events.
 
 When a board multiplexes two peripherals onto the same GPIOs through a
 hardware switch the firmware does not drive, `pinSharing` lists the roles that
@@ -415,7 +437,9 @@ Waveshare ESP32-P4 7-inch project (`esp32-p4-waveshare-touch-lcd-7`), as
 names replaces that board's own chips, console, camera sensor and wireless
 wiring. Its sdkconfig and partition table are laid out for the Waveshare's
 32MB flash at DIO 40MHz, so a board with other flash sets `flashSize`,
-`flashMode`, `flashFreq` and its own `partitions`.
+`flashMode`, `flashFreq` and its own `partitions`. A revision 1 board whose core
+supply cannot hold 360 MHz sets `cpuFreq: 320`; firmware for it cannot use
+dynamic frequency scaling or light sleep.
 
 Its display is a parallel RGB panel scanned straight out of the P4's
 in-package PSRAM by the LCD driver, through only a small FIFO: a PSRAM stall

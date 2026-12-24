@@ -1055,3 +1055,15 @@ test('setup with no terminal and nothing to configure names the flags instead of
     /needs a terminal.*--board <alias>, --target <id> or --esp-idf/
   )
 })
+
+test('read-flash uses the selected serial-less bridge even with another USB board attached', async (t) => {
+  const fixture = createFixture(t)
+  const port = 'rfc2217://localhost:2217'
+  writeJson(path.join(fixture.root, '.geastack', 'boards.json'), {
+    bridge: { target: 'esp32-s3-touch-amoled-2.06', adapter: 'esp32-idf', transports: { usbSerial: { port } } }
+  })
+  const result = await gea(['devctl', 'read-flash', '0', '256', 'header.bin', '--board', 'bridge'], fixture)
+  assert.equal(result.code, 0, result.err)
+  const read = fixture.calls().find(line => line.includes('read-flash'))
+  assert.ok(read?.includes(`-p ${port} `), read)
+})

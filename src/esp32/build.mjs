@@ -13,7 +13,7 @@ import { resolveButtons, writeButtonsHeader } from '../boards/buttons.mjs'
 import { CliError, ExitCode } from '../errors.mjs'
 import { appCmakeMeta, appCmakeLdFragments, appTargetConfig, appTargetPaths, findAppById } from '../manifest.mjs'
 import { quietSteps, runQuiet } from '../run.mjs'
-import { resolveAppCapabilities, withRendererFeatureDefines } from './capabilities.mjs'
+import { resolveAppCapabilities, withBoardPeripherals, withRendererFeatureDefines } from './capabilities.mjs'
 import { bindManagedComponents, prepareCapabilityDependencies } from './dependencies.mjs'
 import { activateEspIdf, espIdfVersion, idfPyCommand } from './idf-env.mjs'
 import { espIdfVersionForTarget } from './idf-version.mjs'
@@ -490,11 +490,16 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
     // never reach an existing build directory -- which is why an app that asks
     // for a smaller cache or line in its own defaults is honoured rather than
     // silently overruled.
+    // IDF's two RGB bounce buffers stay allocated when Wi-Fi starts.
+    // On the WB-B, with BLE active, the 64 KB cache left only 27 KB for
+    // radio bring-up. Reclaim 32 KB while keeping the 64-byte cache line.
+    const use32Kb = sdkconfig.appDefaultIsSet('CONFIG_ESP32S3_DATA_CACHE_32KB') ||
+      (boardRgbPanel?.driverBounce && capabilities.network && !sdkconfig.appDefaultIsSet('CONFIG_ESP32S3_DATA_CACHE_64KB'))
     if (sdkconfig.appDefaultIsSet('CONFIG_ESP32S3_DATA_CACHE_16KB')) {
       unset('CONFIG_ESP32S3_DATA_CACHE_32KB')
       unset('CONFIG_ESP32S3_DATA_CACHE_64KB')
       set('CONFIG_ESP32S3_DATA_CACHE_16KB', 'y')
-    } else if (sdkconfig.appDefaultIsSet('CONFIG_ESP32S3_DATA_CACHE_32KB')) {
+    } else if (use32Kb) {
       unset('CONFIG_ESP32S3_DATA_CACHE_16KB')
       unset('CONFIG_ESP32S3_DATA_CACHE_64KB')
       set('CONFIG_ESP32S3_DATA_CACHE_32KB', 'y')
@@ -514,7 +519,7 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
       // 64 KB cache the symbol does not exist, kconfgen drops a "not set" line
       // for it, and writing it again here changed the sdkconfig on every build
       // -- a full CMake reconfigure of the app and bootloader each time.
-      if (sdkconfig.appDefaultIsSet('CONFIG_ESP32S3_DATA_CACHE_32KB')) unset('CONFIG_ESP32S3_DATA_CACHE_LINE_16B')
+      if (use32Kb) unset('CONFIG_ESP32S3_DATA_CACHE_LINE_16B')
       unset('CONFIG_ESP32S3_DATA_CACHE_LINE_32B')
       set('CONFIG_ESP32S3_DATA_CACHE_LINE_64B', 'y')
     }
@@ -594,6 +599,7 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
   }
 
   if (!app) return sdkconfig
+  if (capabilities.usb_drive) set('CONFIG_TINYUSB_MSC_ENABLED', 'y')
   if (capabilities.ble) {
     set('CONFIG_BT_ENABLED', 'y')
     unset('CONFIG_BT_BLUEDROID_ENABLED')
@@ -612,6 +618,24 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
       if (sdkconfig.defaultIsSet('CONFIG_BT_NIMBLE_ROLE_CENTRAL')) set('CONFIG_BT_NIMBLE_ROLE_CENTRAL', 'y')
       if (sdkconfig.defaultIsSet('CONFIG_BT_NIMBLE_ROLE_OBSERVER')) set('CONFIG_BT_NIMBLE_ROLE_OBSERVER', 'y')
     }
+  } else if (capabilities.bluetooth_speaker) {
+    // VIEWE's own speaker settings for the DesKnob, with the stack's buffers in
+    // PSRAM. Cover art stays off: it opens a second connection to the phone for
+    // pictures nothing here shows.
+    set('CONFIG_BT_ENABLED', 'y')
+    unset('CONFIG_BT_NIMBLE_ENABLED')
+    set('CONFIG_BT_BLUEDROID_ENABLED', 'y')
+    unset('CONFIG_BTDM_CTRL_MODE_BLE_ONLY')
+    unset('CONFIG_BTDM_CTRL_MODE_BTDM')
+    set('CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY', 'y')
+    set('CONFIG_BT_CLASSIC_ENABLED', 'y')
+    set('CONFIG_BT_A2DP_ENABLE', 'y')
+    set('CONFIG_BT_AVRCP_ENABLED', 'y')
+    unset('CONFIG_BT_AVRCP_CT_COVER_ART_ENABLED')
+    set('CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST', 'y')
+    // bluetooth_speaker.cpp sets the codec's volume and opens the mixer from the
+    // stack's callback task; its default 3 KB is sized for the callbacks alone.
+    set('CONFIG_BT_BTC_TASK_STACK_SIZE', '6144')
   } else if (sdkconfig.appDefaultIsSet('CONFIG_BT_ENABLED')) {
     // The app does not use the Gea BLE API but turns the controller on in its
     // own sdkconfig: it drives a Bluetooth stack from its own native sources.
@@ -641,6 +665,8 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   }
   const capabilities = app ? resolveAppCapabilities(ctx, app, { env }) : { network: false, ble: false, bleApi: false, audio: false, bindings: [], features: [] }
   if (bleOta) capabilities.ble = true
+  const boardDefinition = selection.targetDefinition ? JSON.parse(readFileSync(selection.targetDefinition, 'utf8')) : null
+  Object.assign(capabilities, withBoardPeripherals(capabilities, boardDefinition))
   // Home (gea.targets.esp32.geapp.host) runs programs compiled apart from it,
   // so no analysis of its own source can say which engine features they use:
   // it keeps the engine's defaults (every feature), and the capabilities the
@@ -698,7 +724,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
     if (appDisplay.present === 'async') resolvedBuild.defines.push('GEA_EMBEDDED_DISPLAY_ASYNC_PRESENT=1')
     else if (appDisplay.present && appDisplay.present !== 'sync') throw new Error(`gea.targets.esp32.display.present must be 'sync' or 'async', not '${appDisplay.present}'.`)
   }
-  const { file: sdkconfigFile, defaultsFile, regenerated } = prepareBuildLocalSdkconfig(selection.targetDir, binaryDir, appSdkconfigFile, JSON.stringify(resolvedBuild.overclock?.clockSpeeds))
+  const { file: sdkconfigFile, defaultsFile, regenerated } = prepareBuildLocalSdkconfig(selection.targetDir, binaryDir, appSdkconfigFile, JSON.stringify(resolvedBuild.overclock?.clockSpeeds), selection.targetDefinition)
   if (regenerated) log('sdkconfig defaults changed; the generated sdkconfig was rebuilt from them')
   log(`Using ESP32 target '${selection.target}' at ${selection.targetDir} (idf=${idfTarget} chip=${selection.esptoolChip || idfTarget} flash=${selection.flashSize})`)
 
@@ -721,8 +747,8 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   // A composed board's chips select their SDK components the same way
   // (gea-dependencies.json `when: ["chip:cst9217"]`): a touch driver is pulled
   // only for the board that has that controller.
-  if (selection.targetDefinition) {
-    const definedChips = JSON.parse(readFileSync(selection.targetDefinition, 'utf8')).chips || {}
+  if (boardDefinition) {
+    const definedChips = boardDefinition.chips || {}
     for (const chip of Object.values(definedChips)) {
       const driver = chip && typeof chip === 'object' ? String(chip.driver || chip.controller || '').toLowerCase() : ''
       if (driver) capabilities[`chip:${driver}`] = true
@@ -741,6 +767,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   let boardCamera = null
   let boardCache = null
   let boardChipRevision = 0
+  let clocks = resolvedBuild.overclock
   // Physical buttons: the board's JSON list with the app's changes, generated
   // into a header the firmware's button service includes.
   const buttons = resolveButtons({ board: selection.buttons || [], app, platform: 'esp32', boardId: selection.target })
@@ -784,11 +811,13 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
       boardPsram.mode = normalizePsramMode(boardPsram.mode)
     }
     const display = generated.target.chips?.display
-    boardRgbPanel = display?.interface === 'rgb' ? { restartInVsync: display.restartInVsync !== false } : false
+    boardRgbPanel = display?.interface === 'rgb' ? { driverBounce: display.driverBounce, restartInVsync: display.restartInVsync !== false } : false
     boardWireless = generated.target.wireless
     boardCamera = generated.target.camera
     boardCache = generated.target.cache
     boardChipRevision = generated.target.chipRevision
+    // The board's 320 MHz is set at boot, on top of ESP-IDF's 360 MHz setup.
+    if (clocks && clocks.clockSpeeds.cpu === generated.target.cpuFreq) clocks = { ...clocks, clockSpeeds: { ...clocks.clockSpeeds, cpu: 360 } }
     log(`Generated custom board files in ${outDir} (${path.basename(generated.headerPath)}, ${path.basename(generated.cmakePath)})`)
   }
 
@@ -976,12 +1005,12 @@ function preparePartitions(app, config, buildDir, targetId) {
     boardChipRevision,
     geappHost
   })
-  applyClocks(sdkconfig, resolvedBuild.overclock)
+  applyClocks(sdkconfig, clocks)
   sdkconfig.save()
 
   const defaultsArg = [defaultsFile, appSdkconfigFile].filter(Boolean).join(';')
   const sourceSet = app ? listAppSources(app.root) : []
-  return { targetDir: selection.targetDir, overclock: resolvedBuild.overclock, buildDir, binaryDir, sdkconfigFile, defaultsFile, appSdkconfigFile, defaultsArg, idfArgs, childEnv, capabilities, sourceSet, images: buildImages(buildDir) }
+  return { targetDir: selection.targetDir, overclock: clocks, buildDir, binaryDir, sdkconfigFile, defaultsFile, appSdkconfigFile, defaultsArg, idfArgs, childEnv, capabilities, sourceSet, images: buildImages(buildDir) }
 }
 
 // Home's program ABI: what every program shares with Home beyond what its

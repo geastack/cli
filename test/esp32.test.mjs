@@ -407,7 +407,7 @@ test('the build directory links to the short one, kept across builds and fresh a
   assert.ok(!existsSync(path.join(binaryDir, 'gea_embedded.bin')), 'and the next build starts clean')
 })
 
-function policy(t, { boardName = 'amoled', idfTarget = 'esp32s3', defaults = '', appDefaults = '', existing = '', app = { id: 'watch' }, capabilities = {}, bleOta = false, boardConsole = null, boardCamera = null }) {
+function policy(t, { boardName = 'amoled', idfTarget = 'esp32s3', defaults = '', appDefaults = '', existing = '', app = { id: 'watch' }, capabilities = {}, bleOta = false, boardConsole = null, boardCamera = null, boardRgbPanel = false }) {
   const fixture = createFixture(t)
   const dir = path.join(fixture.root, 'policy')
   mkdirSync(dir, { recursive: true })
@@ -421,10 +421,29 @@ function policy(t, { boardName = 'amoled', idfTarget = 'esp32s3', defaults = '',
     capabilities: { network: false, ble: false, bleApi: false, audio: false, ...capabilities },
     bleOta,
     boardConsole,
-    boardCamera
+    boardCamera,
+    boardRgbPanel
   })
   return sdkconfig.text
 }
+
+test('the Bluetooth speaker builds Classic Bluetooth on Bluedroid, the USB drive its storage class', (t) => {
+  const speaker = policy(t, { idfTarget: 'esp32s31', capabilities: { bluetooth_speaker: true, audio: true }, existing: 'CONFIG_BT_NIMBLE_ENABLED=y\n' })
+  for (const key of ['BT_ENABLED', 'BT_BLUEDROID_ENABLED', 'BT_CLASSIC_ENABLED', 'BTDM_CTRL_MODE_BR_EDR_ONLY', 'BT_A2DP_ENABLE', 'BT_AVRCP_ENABLED']) {
+    assert.match(speaker, new RegExp(`^CONFIG_${key}=y$`, 'm'))
+  }
+  assert.match(speaker, /^# CONFIG_BT_NIMBLE_ENABLED is not set$/m)
+  assert.doesNotMatch(speaker, /TINYUSB/)
+  assert.match(policy(t, { idfTarget: 'esp32s31', capabilities: { usb_drive: true } }), /^CONFIG_TINYUSB_MSC_ENABLED=y$/m)
+})
+
+test('S3 driver bounce buffers leave SRAM for networking and respect app cache overrides', (t) => {
+  const panel = { boardRgbPanel: { driverBounce: true, restartInVsync: false } }
+  const network = { ...panel, capabilities: { network: true } }
+  assert.match(policy(t, network), /^CONFIG_ESP32S3_DATA_CACHE_32KB=y$/m)
+  assert.match(policy(t, panel), /^CONFIG_ESP32S3_DATA_CACHE_64KB=y$/m)
+  assert.match(policy(t, { ...network, appDefaults: 'CONFIG_ESP32S3_DATA_CACHE_64KB=y\n' }), /^CONFIG_ESP32S3_DATA_CACHE_64KB=y$/m)
+})
 
 test('the sdkconfig policy sets development logging, stacks and the S3 instruction cache', (t) => {
   const text = policy(t, {})
@@ -514,6 +533,20 @@ test('the generated sdkconfig is rebuilt when the defaults it came from change',
   assert.equal(prepareBuildLocalSdkconfig(board, 'build/app', appDefaults).regenerated, false, 'an empty generated file has nothing to throw away')
 })
 
+test('removing PSRAM XIP from the board invalidates the previous sdkconfig', (t) => {
+  const { root } = createFixture(t)
+  const definition = path.join(root, 'board.json')
+  writeFileSync(path.join(root, 'sdkconfig.defaults'), '')
+  const prepare = () => prepareBuildLocalSdkconfig(root, 'build/app', '', '', definition)
+  writeFileSync(definition, JSON.stringify({ psram: { xip: true } }))
+  const { file } = prepare()
+  writeFileSync(file, 'CONFIG_SPIRAM_XIP_FROM_PSRAM=y\n')
+  assert.equal(prepare().regenerated, false)
+  writeFileSync(definition, JSON.stringify({ psram: { xip: false } }))
+  assert.equal(prepare().regenerated, true)
+  assert.equal(readFileSync(file, 'utf8'), '')
+})
+
 test('assertions follow the board: sticks3 disables, silent defaults stay silent', (t) => {
   const sticks = policy(t, { boardName: 'sticks3' })
   assert.match(sticks, /^CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y$/m)
@@ -552,7 +585,7 @@ test('app capabilities come from the compiler analysis plus the manifest', (t) =
   const ctx = createContext(parseArgs([]), fixture.env, fixture.appDir)
   const app = findCurrentApp(fixture.appDir)
   const capabilities = resolveAppCapabilities(ctx, app, { env: fixture.env })
-  assert.deepEqual(capabilities, { network: true, ble: false, bleApi: false, audio: true, camera: false, aec: false, bindings: ['audio', 'fetch'], features: [] })
+  assert.deepEqual(capabilities, { network: true, ble: false, bleApi: false, audio: true, camera: false, deviceIo: true, aec: false, bindings: ['audio', 'fetch'], features: [] })
   const call = fixture.calls().find((line) => line.startsWith('compiler '))
   assert.equal(call, `compiler analyze ${path.join(fixture.appDir, 'index.tsx')} --plugin ${path.join(fixture.installed('geatsc-plugin-gea'), 'dist', 'index.js')}`)
 })
@@ -565,7 +598,7 @@ test('Wi-Fi OTA keeps an offline app reachable without adding network bindings',
   writeFileSync(compiler, readFileSync(compiler, 'utf8').replace('bindings=audio;fetch', 'bindings='))
   app.packageJson.gea.ota = { wifi: true }
   assert.deepEqual(resolveAppCapabilities(ctx, app, { env: fixture.env }), {
-    network: true, ble: false, bleApi: false, audio: false, camera: false, aec: false, bindings: [], features: []
+    network: true, ble: false, bleApi: false, audio: false, camera: false, deviceIo: true, aec: false, bindings: [], features: []
   })
   for (const wifi of [false, undefined, 'true']) {
     app.packageJson.gea.ota = { wifi }

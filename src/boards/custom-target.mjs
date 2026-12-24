@@ -192,13 +192,16 @@ export function normalizeCustomTarget(raw, catalog) {
   // A codec is configured over I2C; a bare I2S amplifier (NS4168) has no
   // control bus at all, only the I2S lines and an enable.
   const audioHasCodec = audio !== null && audio.driver === 'es8311'
-  if (audioHasCodec) i2cChips.push([audio, 'chips.audio (codec control)'])
+  // A codec may sit on a control bus of its own, apart from the touch panel's.
+  const audioI2c = audioHasCodec && !absent(audio.i2c) ? object(audio.i2c, 'chips.audio.i2c') : null
+  if (audioHasCodec && !audioI2c) i2cChips.push([audio, 'chips.audio (codec control)'])
   if (absent(buses.i2c) && i2cChips.length > 0) {
     throw new Error(`buses.i2c is required because ${i2cChips.map(([, label]) => label).join(', ')} ${i2cChips.length > 1 ? 'are' : 'is'} on the I2C bus.`)
   }
   const i2c = absent(buses.i2c) ? null : object(buses.i2c, 'buses.i2c')
 
   const displayPins = display ? object(display.pins, 'chips.display.pins') : null
+  if (!absent(touch?.i2cHz) && touch.driver !== 'gt911') throw new Error('chips.touch.i2cHz requires the GT911 binding.')
   const touchPins = touch ? (absent(touch.pins) ? {} : object(touch.pins, 'chips.touch.pins')) : null
   const audioPins = audio ? object(audio.pins, 'chips.audio.pins') : null
   const storagePins = microSD ? object(microSD.pins, 'storage.microSD.pins') : null
@@ -212,9 +215,17 @@ export function normalizeCustomTarget(raw, catalog) {
   }
   const spiHost = display && displayInterface === 'qspi' ? String(display.spiHost ?? 'spi2').toLowerCase() : 'spi2'
   // MIPI-DSI is the P4's own panel interface (the S3 and S31 have no DSI).
-  const supportedDisplayInterfaces = p4 ? ['rgb', 'mipi-dsi'] : s31 ? ['rgb'] : ['qspi', 'rgb']
+  const supportedDisplayInterfaces = p4 ? ['rgb', 'mipi-dsi'] : ['qspi', 'rgb']
   if (display && !supportedDisplayInterfaces.includes(displayInterface)) throw new Error(`chips.display.interface '${displayInterface}' is not supported by the ${base} base. Supported values: ${supportedDisplayInterfaces.join(', ')}.`)
   if (display && displayInterface === 'qspi' && !['spi2', 'spi3'].includes(spiHost)) throw new Error("chips.display.spiHost must be 'spi2' or 'spi3'.")
+  // Glass mounted upside down. The binding turns the panel's memory around and
+  // display.cpp uploads bottom-up, so the write still runs with the scan.
+  const displayRotation = displayInterface === 'qspi' ? Number(display.rotation ?? 0) : 0
+  if (![0, 180].includes(displayRotation)) throw new Error(`chips.display.rotation must be 0 or 180, not '${display.rotation}'.`)
+  if (displayRotation && display.driver !== 'gc9b72') throw new Error('chips.display.rotation currently requires the gc9b72 binding.')
+  if (displayInterface === 'qspi' && !absent(displayPins.backlight) && display.driver !== 'gc9b72') {
+    throw new Error('chips.display.pins.backlight on a QSPI display currently requires the gc9b72 binding.')
+  }
   const expanderOutputs = expander ? (absent(expander.outputs) ? {} : object(expander.outputs, 'chips.expander.outputs')) : null
   const expanderMaxPin = ['tca9554', 'pca9557', 'elecrow_board_control'].includes(expander?.driver) ? 7 : expander?.driver === 'ch422g' ? 11 : expander?.driver === 'm5ioe1' ? 13 : 15
   // Most expanders are 8 lines wide; the M5IOE1 has 14, so its masks are 14 bits.
@@ -250,6 +261,11 @@ export function normalizeCustomTarget(raw, catalog) {
   const chipRevision = absent(definition.chipRevision) ? 0 : Number(definition.chipRevision)
   if (chipRevision && !p4) throw new Error('chipRevision is only meaningful on the esp32-p4 base.')
   if (chipRevision && ![1, 3].includes(chipRevision)) throw new Error(`chipRevision must be 1 (v1.x) or 3 (v3.x), not '${definition.chipRevision}'.`)
+  // A v1.x board whose core supply cannot hold the default 360 MHz runs the
+  // CPU at 320 MHz. ESP-IDF has no such choice; the P4 layer sets it at boot.
+  const cpuFreq = absent(definition.cpuFreq) ? 0 : Number(definition.cpuFreq)
+  if (cpuFreq && !(p4 && chipRevision === 1)) throw new Error('cpuFreq is only meaningful on the esp32-p4 base with chipRevision 1.')
+  if (cpuFreq && cpuFreq !== 320) throw new Error(`cpuFreq must be 320 or left out for the default 360, not '${definition.cpuFreq}'.`)
 
   // Which physical port the log comes out of is the module's wiring, not the
   // base's. A devkit reached through a USB-UART bridge and one with its native
@@ -462,6 +478,14 @@ export function normalizeCustomTarget(raw, catalog) {
     }
   })() : null
 
+  // The USB-C socket's device port, apart from the one that flashes the board.
+  const usb = absent(definition.usb) ? null : object(definition.usb, 'usb')
+  if (usb && !s31) throw new Error('usb.device is only supported by the esp32-s31 base.')
+  const usbConfig = usb ? { device: exact(usb.device, 'high-speed', 'usb.device') } : null
+
+  const microSD4Bit = microSD !== null && String(microSD.interface).toLowerCase() === 'sdmmc-4bit'
+  if (microSD4Bit && !s31) throw new Error("storage.microSD.interface 'sdmmc-4bit' is only supported by the esp32-s31 base.")
+
   const target = {
     id,
     extends: base,
@@ -471,6 +495,7 @@ export function normalizeCustomTarget(raw, catalog) {
     flashMode,
     flashFreq,
     chipRevision,
+    cpuFreq,
     partitions,
     // Peripherals a board multiplexes onto the same GPIOs with a hardware
     // switch (a DIP switch or analog mux the firmware does not drive): only
@@ -487,6 +512,7 @@ export function normalizeCustomTarget(raw, catalog) {
     console: consoleTransport ? { transport: consoleTransport, baud: consoleBaud, uart: consoleUart } : null,
     wireless: wirelessConfig,
     ethernet: ethernetConfig,
+    usb: usbConfig,
     camera: cameraConfig,
     psram: psramMode ? { mode: psramMode, speed: psramSpeed, xip: psramXip } : p4 && psramXip ? { mode: 'in-package', speed: 0, xip: true } : null,
     cache: l2SizeKb || l2LineBytes ? { l2SizeKb, l2LineBytes } : null,
@@ -517,6 +543,7 @@ export function normalizeCustomTarget(raw, catalog) {
         pclkIdleHigh: boolean(display.pclkIdleHigh, 'chips.display.pclkIdleHigh', false),
         scanFramebuffers: integer(display.scanFramebuffers ?? 3, 'chips.display.scanFramebuffers', { min: 1, max: 3 }),
         backlightActiveLow: boolean(display.backlightActiveLow, 'chips.display.backlightActiveLow', false),
+        driverBounce: boolean(display.driverBounce, 'chips.display.driverBounce', false),
         bounceRows: integer(display.bounceRows ?? 0, 'chips.display.bounceRows', { min: 0, max: 120 }),
         // Restart the DMA at every VSYNC (CONFIG_LCD_RGB_RESTART_IN_VSYNC; see build.mjs).
         restartInVsync: boolean(display.restartInVsync, 'chips.display.restartInVsync', true),
@@ -565,6 +592,11 @@ export function normalizeCustomTarget(raw, catalog) {
         // Some controllers (the ST7102) take their init table only once the
         // DPI video stream is running; the default sends it in command mode,
         // before the stream starts.
+        powerSequence: array(display.powerSequence ?? [], 'chips.display.powerSequence').map((step, i) => {
+          const label = `chips.display.powerSequence[${i}]`
+          object(step, label)
+          return { pin: pin(step.pin, label + '.pin'), delayMs: integer(step.delayMs ?? 0, label + '.delayMs', { min: 0, max: 1000 }) }
+        }),
         commandsInVideoMode: boolean(display.commandsInVideoMode, 'chips.display.commandsInVideoMode', false),
         // A panel whose gate scan can only run bottom-up (the ST7102 needs
         // MADCTL bit 0 set) shows rows mirrored; the framebuffer then stores
@@ -586,6 +618,7 @@ export function normalizeCustomTarget(raw, catalog) {
         bindingSources: display.bindingSources,
         requires: display.requires,
         pins: {
+          backlight: pin(displayPins.backlight, 'chips.display.pins.backlight', { optional: true }),
           reset: pin(displayPins.reset, 'chips.display.pins.reset', { optional: true })
         }
       } : {
@@ -597,6 +630,10 @@ export function normalizeCustomTarget(raw, catalog) {
         height: integer(display.height, 'chips.display.height', { min: 1, max: 4096 }),
         corners: corners(display.corners, 'chips.display.corners'),
         spiHost,
+        rotation: displayRotation,
+        // The panel leaves its tearing-effect line floating between pulses.
+        tePullUp: boolean(display.tePullUp, 'chips.display.tePullUp', false),
+        backlightPwmHz: absent(display.backlightPwmHz) ? null : integer(display.backlightPwmHz, 'chips.display.backlightPwmHz', { min: 100, max: 100000 }),
         nativeSources: display.nativeSources,
         bindingSources: display.bindingSources,
         requires: display.requires,
@@ -608,11 +645,13 @@ export function normalizeCustomTarget(raw, catalog) {
           data2: pin(displayPins.data2, 'chips.display.pins.data2'),
           data3: pin(displayPins.data3, 'chips.display.pins.data3'),
           reset: pin(displayPins.reset, 'chips.display.pins.reset'),
-          te: pin(displayPins.te, 'chips.display.pins.te', { optional: true })
+          te: pin(displayPins.te, 'chips.display.pins.te', { optional: true }),
+          backlight: pin(displayPins.backlight, 'chips.display.pins.backlight', { optional: true })
         }
       },
       touch: touch === null ? null : {
         driver: touch.driver,
+        ...(absent(touch.i2cHz) ? {} : { i2cHz: integer(touch.i2cHz, 'chips.touch.i2cHz', { min: 10000, max: 400000 }) }),
         interface: exact(touch.interface, 'i2c', 'chips.touch.interface'),
         nativeSources: touch.nativeSources,
         bindingSources: touch.bindingSources,
@@ -644,9 +683,14 @@ export function normalizeCustomTarget(raw, catalog) {
           displayReset: expanderPin(expanderOutputs.displayReset, 'chips.expander.outputs.displayReset')
         }
       },
+      // An 'adc' power chip is no chip at all: the battery behind a divider on an ADC pin.
       power: power === null ? null : {
         driver: power.driver,
-        interface: exact(power.interface, 'i2c', 'chips.power.interface'),
+        interface: power.interface === 'adc' ? 'adc' : exact(power.interface, 'i2c', 'chips.power.interface'),
+        ...(power.interface === 'adc' ? {
+          pins: { sense: pin(object(power.pins, 'chips.power.pins').sense, 'chips.power.pins.sense') },
+          dividerMilli: integer(power.dividerMilli ?? 2000, 'chips.power.dividerMilli', { min: 1000, max: 20000 })
+        } : {}),
         nativeSources: power.nativeSources,
         bindingSources: power.bindingSources,
         requires: power.requires
@@ -670,6 +714,11 @@ export function normalizeCustomTarget(raw, catalog) {
         kind: 'codec',
         interface: exact(audio.interface, 'i2s', 'chips.audio.interface'),
         es7210Address: integer(audio.es7210Address ?? 0, 'chips.audio.es7210Address', { min: 0, max: 119 }),
+        // The codec's own control bus, or null when it shares the board's.
+        i2c: audioI2c === null ? null : { sda: pin(audioI2c.sda, 'chips.audio.i2c.sda'), scl: pin(audioI2c.scl, 'chips.audio.i2c.scl') },
+        // MCLK is routed, but the codec clocks itself from BCLK: the pin is held low.
+        mclkUnused: boolean(audio.mclkUnused, 'chips.audio.mclkUnused', false),
+        micGainDb: absent(audio.micGainDb) ? null : integer(audio.micGainDb, 'chips.audio.micGainDb', { min: 0, max: 42 }),
         nativeSources: audio.nativeSources,
         bindingSources: audio.bindingSources,
         requires: audio.requires,
@@ -698,7 +747,7 @@ export function normalizeCustomTarget(raw, catalog) {
           ws: pin(audioPins.ws, 'chips.audio.pins.ws'),
           dout: pin(audioPins.dout, 'chips.audio.pins.dout'),
           din: -1,
-          powerAmplifier: -1,
+          powerAmplifier: pin(audioPins.powerAmplifier, 'chips.audio.pins.powerAmplifier', { optional: true }),
           micBclk: pin(audioPins.micBclk, 'chips.audio.pins.micBclk', { optional: true }),
           micWs: pin(audioPins.micWs, 'chips.audio.pins.micWs', { optional: true }),
           micDin: pin(audioPins.micDin, 'chips.audio.pins.micDin', { optional: true })
@@ -722,6 +771,7 @@ export function normalizeCustomTarget(raw, catalog) {
       // the card into SPI mode.
       microSD: microSD === null ? null : text(microSD.interface, 'storage.microSD.interface').toLowerCase() === 'spi' ? {
         interface: 'spi',
+        exfat: boolean(microSD.exfat, 'storage.microSD.exfat', false),
         pins: {
           clk: -1,
           cmd: -1,
@@ -732,8 +782,13 @@ export function normalizeCustomTarget(raw, catalog) {
           cs: pin(storagePins.cs, 'storage.microSD.pins.cs', { optional: true })
         }
       } : {
-        interface: exact(microSD.interface, 'sdmmc-1bit', 'storage.microSD.interface'),
+        interface: microSD4Bit ? 'sdmmc-4bit' : exact(microSD.interface, 'sdmmc-1bit', 'storage.microSD.interface'),
         pins: {
+          ...(microSD4Bit ? {
+            data1: pin(storagePins.data1, 'storage.microSD.pins.data1'),
+            data2: pin(storagePins.data2, 'storage.microSD.pins.data2'),
+            data3: pin(storagePins.data3, 'storage.microSD.pins.data3')
+          } : {}),
           clk: pin(storagePins.clk, 'storage.microSD.pins.clk', { optional: true }),
           cmd: pin(storagePins.cmd, 'storage.microSD.pins.cmd', { optional: true }),
           data0: pin(storagePins.data0, 'storage.microSD.pins.data0', { optional: true }),
@@ -745,6 +800,7 @@ export function normalizeCustomTarget(raw, catalog) {
     },
     controls: {
       launcherButton: launcherButton === null ? null : {
+        ...sharedWs2812(launcherButton.sharedWs2812),
         pin: pin(launcherButton.pin, 'controls.launcherButton.pin', { optional: true }),
         activeLevel: integer(launcherButton.activeLevel, 'controls.launcherButton.activeLevel', { min: 0, max: 1 })
       },
@@ -771,13 +827,26 @@ export function normalizeCustomTarget(raw, catalog) {
   return target
 }
 
-const pinRoles = ['i2c', 'display', 'touch', 'audio', 'microphone', 'microSD', 'launcherButton', 'knob', 'haptics', 'wireless', 'ethernet', 'camera']
+// WS2812s whose data line is the button's pin. `true` is one LED on a line with
+// its own pull-up, driven open-drain; a longer chain or a weaker pull-up needs
+// { count, drive: 'push-pull' }.
+function sharedWs2812(value) {
+  const label = 'controls.launcherButton.sharedWs2812'
+  if (value === null || typeof value !== 'object') return boolean(value, label, false) ? { sharedWs2812: true } : {}
+  const leds = object(value, label)
+  const drive = absent(leds.drive) ? 'open-drain' : text(leds.drive, `${label}.drive`).toLowerCase()
+  if (!['open-drain', 'push-pull'].includes(drive)) throw new Error(`${label}.drive must be open-drain or push-pull, not '${drive}'.`)
+  return { sharedWs2812: { count: integer(leds.count ?? 1, `${label}.count`, { min: 1, max: 64 }), drive } }
+}
+
+const pinRoles = ['i2c', 'display', 'touch', 'audio', 'microphone', 'microSD', 'launcherButton', 'knob', 'haptics', 'wireless', 'ethernet', 'camera', 'battery']
 
 function pinRoleOf(label) {
   if (label.startsWith('I2C ')) return 'i2c'
   if (label.startsWith('display ')) return 'display'
   if (label.startsWith('touch ')) return 'touch'
   if (label.startsWith('audio ')) return 'audio'
+  if (label.startsWith('battery ')) return 'battery'
   if (label.startsWith('microphone ')) return 'microphone'
   if (label.startsWith('microSD ')) return 'microSD'
   if (label.startsWith('wireless ')) return 'wireless'
@@ -789,10 +858,16 @@ function pinRoleOf(label) {
 }
 
 function validatePinAssignments(target) {
-  const { display, touch, audio } = target.chips
+  const { display, touch, audio, power } = target.chips
   const { i2c } = target.buses
+  if (display?.driverBounce && (!display.bounceRows || display.height % display.bounceRows || display.restartInVsync)) {
+    throw new Error('driverBounce requires bounceRows dividing the panel height and restartInVsync disabled.')
+  }
   const sd = target.storage.microSD
   const launcher = target.controls.launcherButton
+  if (launcher?.sharedWs2812 && (launcher.pin < 0 || launcher.activeLevel !== 0)) {
+    throw new Error('A shared WS2812 requires an active-low launcher button with a GPIO.')
+  }
   const { knob, haptics } = target.controls
   // Only the peripherals this board actually has contribute pins; an absent
   // role owns no GPIO and so can never collide with one.
@@ -815,13 +890,20 @@ function validatePinAssignments(target) {
       ['display DATA2', display.pins.data2],
       ['display DATA3', display.pins.data3],
       ['display reset', display.pins.reset],
-      ['display TE', display.pins.te]
+      ['display TE', display.pins.te],
+      ['display backlight', display.pins.backlight]
     ] : []),
-    ...(display && display.interface === 'mipi-dsi' ? [['display reset', display.pins.reset]] : []),
+    ...(display && display.interface === 'mipi-dsi' ? [
+      ['display reset', display.pins.reset],
+      ['display backlight', display.pins.backlight],
+      ...display.powerSequence.map((step, i) => ['display power ' + i, step.pin])
+    ] : []),
     ...(touch ? [
       ['touch reset', touch.pins.reset],
       ['touch interrupt', touch.pins.interrupt]
     ] : []),
+    ...(power?.interface === 'adc' ? [['battery sense', power.pins.sense]] : []),
+    ...(audio?.i2c ? [['audio control SDA', audio.i2c.sda], ['audio control SCL', audio.i2c.scl]] : []),
     ...(audio ? [
       ['audio MCLK', audio.pins.mclk],
       ['audio BCLK', audio.pins.bclk],
@@ -839,6 +921,11 @@ function validatePinAssignments(target) {
       ['microSD CLK', sd.pins.clk],
       ['microSD CMD', sd.pins.cmd],
       ['microSD DATA0', sd.pins.data0],
+      ...(sd.interface === 'sdmmc-4bit' ? [
+        ['microSD DATA1', sd.pins.data1],
+        ['microSD DATA2', sd.pins.data2],
+        ['microSD DATA3', sd.pins.data3]
+      ] : []),
       ['microSD power', sd.pins.power ?? -1],
       ...(sd.interface === 'spi' ? [
         ['microSD SCK', sd.pins.sck],
@@ -882,6 +969,8 @@ const noPins = new Proxy({}, { get: () => -1 })
 export function renderBoardHeader(target) {
   const i2c = target.buses.i2c || noPins
   const { display, touch, audio, expander } = target.chips
+  const adcBattery = target.chips.power?.interface === 'adc' ? target.chips.power : null
+  const sd4Bit = target.storage.microSD?.interface === 'sdmmc-4bit'
   const rgb = display && display.interface === 'rgb' ? display : null
   const qspi = display && display.interface === 'qspi' ? display : null
   const dsi = display && display.interface === 'mipi-dsi' ? display : null
@@ -908,13 +997,14 @@ ${includes}
 // guards on these rather than assuming the five-chip AMOLED shape.
 #define GEA_BOARD_HAS_I2C ${target.buses.i2c ? 1 : 0}
 #define GEA_BOARD_HAS_DISPLAY ${display ? 1 : 0}
-#define GEA_BOARD_HAS_TOUCH ${touch ? 1 : 0}
+#define GEA_BOARD_HAS_TOUCH ${touch ? 1 : 0}${touch?.i2cHz ? '\n#define GEA_BOARD_TOUCH_I2C_HZ ' + touch.i2cHz : ''}
 #define GEA_BOARD_HAS_POWER ${target.chips.power ? 1 : 0}
 #define GEA_BOARD_HAS_IMU ${target.chips.imu ? 1 : 0}
 #define GEA_BOARD_HAS_RTC ${target.chips.rtc ? 1 : 0}
-#define GEA_BOARD_HAS_AUDIO ${audio ? 1 : 0}
+#define GEA_BOARD_HAS_AUDIO ${audio ? 1 : 0}${audio?.i2c ? '\n#define GEA_BOARD_HAS_AUX_I2C 1' : ''}
 #define GEA_BOARD_HAS_MICROSD ${target.storage.microSD ? 1 : 0}
-#define GEA_BOARD_MICROSD_SPI ${target.storage.microSD?.interface === 'spi' ? 1 : 0}
+#define GEA_BOARD_MICROSD_SPI ${target.storage.microSD?.interface === 'spi' ? 1 : 0}${sd4Bit ? '\n#define GEA_BOARD_MICROSD_4BIT 1' : ''}
+#define GEA_BOARD_HAS_USB_DEVICE ${target.usb ? 1 : 0}
 #define GEA_BOARD_HAS_LAUNCHER_BUTTON ${target.controls.launcherButton ? 1 : 0}
 #define GEA_BOARD_HAS_EXPANDER ${expander ? 1 : 0}
 #define GEA_BOARD_HAS_RGB_CONTROLLER ${rgb?.controller ? 1 : 0}
@@ -934,7 +1024,7 @@ namespace gea::platform::board {
 // is only read by that chip's binding, which is not compiled when the chip is
 // absent — so those are emitted only when the board really has one.
 struct I2cBusConfig { gpio_num_t sda; gpio_num_t scl; };
-struct SdMmcConfig { gpio_num_t clk; gpio_num_t cmd; gpio_num_t data0; gpio_num_t power; int powerActiveLevel; };
+struct SdMmcConfig { gpio_num_t clk; gpio_num_t cmd; gpio_num_t data0; gpio_num_t power; int powerActiveLevel;${sd4Bit ? ' gpio_num_t data1; gpio_num_t data2; gpio_num_t data3;' : ''} };
 struct LauncherButtonConfig { gpio_num_t pin; int activeLevel; };
 ${qspi ? 'struct Co5300DisplayConfig { spi_host_device_t spiHost; gpio_num_t cs; gpio_num_t pclk; gpio_num_t data0; gpio_num_t data1; gpio_num_t data2; gpio_num_t data3; gpio_num_t reset; gpio_num_t te; };' : ''}${rgb ? `// A bare parallel RGB panel: no controller, the LCD peripheral scans the
 // framebuffer out with these timings. data[0..4] are blue, [5..10] green,
@@ -946,14 +1036,19 @@ struct RgbPanelDisplayConfig { gpio_num_t de; gpio_num_t hsync; gpio_num_t vsync
 // backlight, as on the M5Stack CoreP4X). phyLdoChannel is -1 when the board powers
 // the DSI PHY itself.
 struct DsiPanelDisplayConfig { gpio_num_t reset; bool resetActiveHigh; gpio_num_t backlight; bool backlightActiveLow; int pclkHz; int hsyncPulseWidth; int hsyncBackPorch; int hsyncFrontPorch; int vsyncPulseWidth; int vsyncBackPorch; int vsyncFrontPorch; int scanFramebuffers; int bounceRows; int lanes; int laneBitRateMbps; int phyLdoChannel; int phyLdoMv; bool commandsInVideoMode; };
-struct DsiPanelCommand { unsigned char command; unsigned char data[64]; int length; int delayMs; };` : ''}${touch ? '\nstruct Ft3168TouchConfig { gpio_num_t reset; gpio_num_t interrupt; bool swapXy; bool mirrorX; bool mirrorY; };' : ''}${knob ? '\n// A knob whose detents pull one of two switches low, one per direction.\nstruct DetentKnobConfig { gpio_num_t clockwise; gpio_num_t counterClockwise; int settleUs; };' : ''}${haptics ? '\n// A vibration motor on a DRV8837 H-bridge: IN1 high drives it, both high brakes it.\nstruct HapticsConfig { gpio_num_t in1; gpio_num_t in2; int maxOnMs; bool systimerGuard; };' : ''}${expander ? '\n// Expander pin numbers (0-based, the chip\'s own), -1 where a line is not routed through it.\nstruct IoExpanderConfig { int initialOutputs; int backlight; int touchReset; int displayReset; int address; int initialDirections; int powerAmplifier; };' : ''}${audio?.kind === 'codec' ? '\nstruct Es8311AudioConfig { int i2sPort; gpio_num_t mclk; gpio_num_t bclk; gpio_num_t ws; gpio_num_t dout; gpio_num_t din; gpio_num_t powerAmplifier; int es7210Address; };' : ''}${audio?.kind === 'i2s-amplifier' ? '\n// An I2S amplifier and an optional separate I2S microphone; expander lines are -1 when not routed through it.\nstruct I2sAmplifierAudioConfig { gpio_num_t bclk; gpio_num_t ws; gpio_num_t dout; gpio_num_t micBclk; gpio_num_t micWs; gpio_num_t micDin; int expanderShutdown; int expanderMute; int micFormat; };\n// micFormat: 0 standard I2S, 1 PDM, 2 decided at boot by the board controller.' : ''}
+struct DsiPanelCommand { unsigned char command; unsigned char data[64]; int length; int delayMs; };` : ''}${touch ? '\nstruct Ft3168TouchConfig { gpio_num_t reset; gpio_num_t interrupt; bool swapXy; bool mirrorX; bool mirrorY; };' : ''}${knob ? '\n// A knob whose detents pull one of two switches low, one per direction.\nstruct DetentKnobConfig { gpio_num_t clockwise; gpio_num_t counterClockwise; int settleUs; };' : ''}${haptics ? '\n// A vibration motor on a DRV8837 H-bridge: IN1 high drives it, both high brakes it.\nstruct HapticsConfig { gpio_num_t in1; gpio_num_t in2; int maxOnMs; bool systimerGuard; };' : ''}${expander ? '\n// Expander pin numbers (0-based, the chip\'s own), -1 where a line is not routed through it.\nstruct IoExpanderConfig { int initialOutputs; int backlight; int touchReset; int displayReset; int address; int initialDirections; int powerAmplifier; };' : ''}${audio?.kind === 'codec' ? '\nstruct Es8311AudioConfig { int i2sPort; gpio_num_t mclk; gpio_num_t bclk; gpio_num_t ws; gpio_num_t dout; gpio_num_t din; gpio_num_t powerAmplifier; int es7210Address;' + (audio.i2c ? ' gpio_num_t controlSda; gpio_num_t controlScl;' : '') + (audio.mclkUnused ? ' bool mclkUnused;' : '') + (audio.micGainDb === null ? '' : ' int micGainDb;') + ' };' : ''}${audio?.kind === 'i2s-amplifier' ? '\n// An I2S amplifier and an optional separate I2S microphone; expander lines are -1 when not routed through it.\nstruct I2sAmplifierAudioConfig { gpio_num_t bclk; gpio_num_t ws; gpio_num_t dout; gpio_num_t micBclk; gpio_num_t micWs; gpio_num_t micDin; int expanderShutdown; int expanderMute; int micFormat; };\n// micFormat: 0 standard I2S, 1 PDM, 2 decided at boot by the board controller.' : ''}
 
-inline constexpr I2cBusConfig i2c{ .sda = ${gpio(i2c.sda)}, .scl = ${gpio(i2c.scl)} };
-inline constexpr SdMmcConfig storage{ .clk = ${gpio(sdPins.clk)}, .cmd = ${gpio(sdPins.cmd)}, .data0 = ${gpio(sdPins.data0)}, .power = ${gpio(sdPins.power ?? -1)}, .powerActiveLevel = ${sdPins.powerActiveLevel === 0 ? 0 : 1} };${target.storage.microSD?.interface === 'spi' ? `
+inline constexpr I2cBusConfig i2c{ .sda = ${gpio(i2c.sda)}, .scl = ${gpio(i2c.scl)} };${audio?.i2c ? `
+// The second bus: the audio codec's control lines.
+inline constexpr I2cBusConfig auxiliaryI2c{ .sda = ${gpio(audio.i2c.sda)}, .scl = ${gpio(audio.i2c.scl)} };` : ''}
+inline constexpr SdMmcConfig storage{ .clk = ${gpio(sdPins.clk)}, .cmd = ${gpio(sdPins.cmd)}, .data0 = ${gpio(sdPins.data0)}, .power = ${gpio(sdPins.power ?? -1)}, .powerActiveLevel = ${sdPins.powerActiveLevel === 0 ? 0 : 1}${sd4Bit ? `, .data1 = ${gpio(sdPins.data1)}, .data2 = ${gpio(sdPins.data2)}, .data3 = ${gpio(sdPins.data3)}` : ''} };${target.storage.microSD?.interface === 'spi' ? `
 // The card slot is wired for SPI; cs is GPIO_NUM_NC when chip select is hard-wired.
 struct SdSpiConfig { gpio_num_t sck; gpio_num_t mosi; gpio_num_t miso; gpio_num_t cs; };
 inline constexpr SdSpiConfig storageSpi{ .sck = ${gpio(sdPins.sck)}, .mosi = ${gpio(sdPins.mosi)}, .miso = ${gpio(sdPins.miso)}, .cs = ${gpio(sdPins.cs)} };` : ''}
-inline constexpr LauncherButtonConfig launcherButton{ .pin = ${gpio(launcher.pin)}, .activeLevel = ${launcher.activeLevel} };
+${adcBattery ? `// The battery behind a divider on an ADC pin: volts = pin volts * dividerMilli / 1000.
+struct AdcBatteryConfig { gpio_num_t sense; int dividerMilli; };
+inline constexpr AdcBatteryConfig battery{ .sense = ${gpio(adcBattery.pins.sense)}, .dividerMilli = ${adcBattery.dividerMilli} };
+` : ''}inline constexpr LauncherButtonConfig launcherButton{ .pin = ${gpio(launcher.pin)}, .activeLevel = ${launcher.activeLevel} };
 ${rgb ? `inline constexpr RgbPanelDisplayConfig display{
   .de = ${gpio(rgb.pins.de)}, .hsync = ${gpio(rgb.pins.hsync)}, .vsync = ${gpio(rgb.pins.vsync)}, .pclk = ${gpio(rgb.pins.pclk)},
   .disp = ${gpio(rgb.pins.disp)}, .backlight = ${gpio(rgb.pins.backlight)},
@@ -972,7 +1067,7 @@ ${rgb ? `inline constexpr RgbPanelDisplayConfig display{
   .reset = ${gpio(displayPins.reset)}, .te = ${gpio(displayPins.te)}
 };` : ''}${dsi ? `inline constexpr DsiPanelDisplayConfig display{
   .reset = ${gpio(dsi.pins.reset)}, .resetActiveHigh = ${dsi.resetActiveHigh ? 'true' : 'false'},
-  .backlight = GPIO_NUM_NC, .backlightActiveLow = false,
+  .backlight = ${gpio(dsi.pins.backlight)}, .backlightActiveLow = false,
   .pclkHz = ${dsi.pclkHz},
   .hsyncPulseWidth = ${dsi.hsyncPulseWidth}, .hsyncBackPorch = ${dsi.hsyncBackPorch}, .hsyncFrontPorch = ${dsi.hsyncFrontPorch},
   .vsyncPulseWidth = ${dsi.vsyncPulseWidth}, .vsyncBackPorch = ${dsi.vsyncBackPorch}, .vsyncFrontPorch = ${dsi.vsyncFrontPorch},
@@ -981,7 +1076,12 @@ ${rgb ? `inline constexpr RgbPanelDisplayConfig display{
   .phyLdoChannel = ${dsi.phyLdo.channel}, .phyLdoMv = ${dsi.phyLdo.voltageMv},
   .commandsInVideoMode = ${dsi.commandsInVideoMode ? 'true' : 'false'}
 };
-inline constexpr DsiPanelCommand dsiInitCommands[] = {
+${dsi.powerSequence.length ? `#define GEA_DSI_POWER_SEQUENCE 1
+struct DsiPowerStep { gpio_num_t pin; int delayMs; };
+inline constexpr DsiPowerStep dsiPowerSequence[] = {
+${dsi.powerSequence.map(step => `  { ${gpio(step.pin)}, ${step.delayMs} },`).join('\n')}
+};
+` : ''}inline constexpr DsiPanelCommand dsiInitCommands[] = {
 ${dsi.initCommands.map(command => `  { ${command.command}, { ${command.data.join(', ')} }, ${command.data.length}, ${command.delayMs} },`).join('\n')}
 };` : ''}${touch ? `
 inline constexpr Ft3168TouchConfig touch{ .reset = ${gpio(touchPins.reset)}, .interrupt = ${gpio(touchPins.interrupt)}, .swapXy = ${touch.swapXy ? 'true' : 'false'}, .mirrorX = ${touch.mirrorX ? 'true' : 'false'}, .mirrorY = ${touch.mirrorY ? 'true' : 'false'} };` : ''}${knob ? `
@@ -997,7 +1097,9 @@ inline constexpr I2sAmplifierAudioConfig audio{
 inline constexpr Es8311AudioConfig audio{
   .i2sPort = I2S_NUM_AUTO, .mclk = ${gpio(audioPins.mclk)}, .bclk = ${gpio(audioPins.bclk)},
   .ws = ${gpio(audioPins.ws)}, .dout = ${gpio(audioPins.dout)}, .din = ${gpio(audioPins.din)},
-  .powerAmplifier = ${gpio(audioPins.powerAmplifier)}, .es7210Address = ${audio.es7210Address}
+  .powerAmplifier = ${gpio(audioPins.powerAmplifier)}, .es7210Address = ${audio.es7210Address}${audio.i2c ? `,
+  .controlSda = ${gpio(audio.i2c.sda)}, .controlScl = ${gpio(audio.i2c.scl)}` : ''}${audio.mclkUnused ? ',\n  .mclkUnused = true' : ''}${audio.micGainDb === null ? '' : `,
+  .micGainDb = ${audio.micGainDb}`}
 };` : ''}
 ${target.ethernet ? `
 // Wired Ethernet: the RMII PHY behind the chip's MAC (GPIO_NUM_NC reset where the board has none).
@@ -1099,6 +1201,11 @@ export function renderTargetCmake(target, includeDir, appDefines = new Set()) {
     // module that has no such chip. board.h says the same thing, but only board
     // sources include it; this reaches the app's own sources, which is where
     // the board-specific configuration actually lives.
+    audio?.kind === 'i2s-amplifier' && audio.pins.powerAmplifier >= 0 ? boardDefine('GEA_I2S_AMP_ENABLE_PIN', audio.pins.powerAmplifier) : '',
+    target.controls.launcherButton?.sharedWs2812 ? boardDefine('GEA_BUTTON_WS2812_PIN', target.controls.launcherButton.pin) : '',
+    target.controls.launcherButton?.sharedWs2812?.count > 1 ? boardDefine('GEA_BUTTON_WS2812_COUNT', target.controls.launcherButton.sharedWs2812.count) : '',
+    target.controls.launcherButton?.sharedWs2812?.drive === 'push-pull' ? boardDefine('GEA_BUTTON_WS2812_PUSH_PULL', 1) : '',
+    target.cpuFreq ? boardDefine('GEA_P4_CPU_MHZ', target.cpuFreq) : '',
     boardDefine('GEA_BOARD_HAS_POWER', power ? 1 : 0),
     // app_main restores the system clock from the RTC before anything reads it.
     boardDefine('GEA_BOARD_HAS_RTC', rtc ? 1 : 0),
@@ -1106,13 +1213,18 @@ export function renderTargetCmake(target, includeDir, appDefines = new Set()) {
     // stores it that way; an RGB panel's DMA reads the framebuffer as-is, so
     // it stores native order -- exactly what the Elecrow rotary target does.
     display?.panel ? boardDefine('GEA_CUSTOM_QSPI_PANEL_CONFIG', 1) : '',
+    display?.interface === 'qspi' && display.pins.backlight >= 0 ? boardDefine('GEA_BOARD_BACKLIGHT_PIN', display.pins.backlight) : '',
+    display?.backlightPwmHz ? boardDefine('GEA_BOARD_BACKLIGHT_PWM_HZ', display.backlightPwmHz) : '',
+    display?.rotation === 180 ? boardDefine('GEA_EMBEDDED_DISPLAY_UPLOAD_BOTTOM_UP', 1) : '',
+    display?.tePullUp ? boardDefine('GEA_BOARD_DISPLAY_TE_PULLUP', 1) : '',
     display?.panel?.minChunkRows ? boardDefine('GEA_EMBEDDED_DISPLAY_FLUSH_CHUNK_MIN', display.panel.minChunkRows) : '',
     nativePixelOrder ? boardDefine('GEA_EMBEDDED_PIXEL_PANEL_ENDIAN', 0) : '',
     display?.pclkIdleHigh ? boardDefine('GEA_EMBEDDED_DISPLAY_RGB_PCLK_IDLE_HIGH', 1) : '',
-    // The P4's and S31's driver-owned framebuffers take the direct path in
-    // rgb_panel.cpp (the bounce-buffer refill is the S3's).
+    // With driver-owned framebuffers IDF also owns any bounce refills.
+    // S3 boards opt in when they need the vendor's continuous DMA path.
     display && display.interface === 'rgb' && ['esp32p4', 'esp32s31'].includes(target.mcu) ? boardDefine('GEA_EMBEDDED_DISPLAY_RGB_BOUNCE', 0) : '',
     // A MIPI-DSI panel runs on rgb_panel.cpp's direct-scanout path too.
+    display?.driverBounce && target.mcu === 'esp32s3' ? boardDefine('GEA_RGB_IDF_POSITION', 1) : '',
     display?.interface === 'mipi-dsi' ? boardDefine('GEA_EMBEDDED_DISPLAY_RGB_BOUNCE', 0) + boardDefine('GEA_EMBEDDED_DISPLAY_DSI', 1) : '',
     display?.flipRows ? boardDefine('GEA_EMBEDDED_DISPLAY_FLIP_ROWS', 1) : '',
     // The panel's outline, for app code that keeps clear of its edges.
@@ -1135,7 +1247,7 @@ set(GEA_CUSTOM_TARGET_HAS_TOUCH ${touch ? 1 : 0})
 set(GEA_CUSTOM_TARGET_DISPLAY_INTERFACE "${display ? display.interface : ''}")
 set(GEA_CUSTOM_TARGET_TOUCH_DRIVER "${touch ? touch.driver : ''}")
 set(GEA_CUSTOM_TARGET_HAS_EXPANDER ${expander ? 1 : 0})
-set(GEA_CUSTOM_TARGET_HAS_MICROSD ${target.storage.microSD ? 1 : 0})
+set(GEA_CUSTOM_TARGET_HAS_MICROSD ${target.storage.microSD ? 1 : 0})${target.storage.microSD?.exfat ? '\nset(GEA_CUSTOM_TARGET_EXFAT 1)' : ''}
 set(GEA_CUSTOM_TARGET_AUDIO_DRIVER "${audio ? audio.driver : ''}")
 set(GEA_CUSTOM_TARGET_HAS_CAMERA ${target.camera ? 1 : 0})
 set(GEA_CUSTOM_TARGET_CAMERA_SENSOR "${target.camera ? target.camera.sensor : ''}")

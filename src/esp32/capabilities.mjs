@@ -190,6 +190,31 @@ export function withRendererFeatureDefines(defines, features, { devicePixelRatio
   return result.join(';')
 }
 
+// Peripherals that take a chip or wiring most boards lack. An app may name them
+// on any board (`available()` is false there); the drivers are built only where
+// the composed board has the hardware.
+export function withBoardPeripherals(capabilities, definition) {
+  const bindings = capabilities.bindings ?? []
+  const s31 = definition?.mcu === 'esp32s31'
+  const result = {
+    ...capabilities,
+    // Any ESP32 with its own Wi-Fi; the driver compiles out on the others.
+    espnow: bindings.includes('espnow'),
+    ieee802154: s31 && bindings.includes('ieee802154'),
+    usb_drive: s31 && Boolean(definition.usb?.device && definition.storage?.microSD) && bindings.includes('usb-drive'),
+    bluetooth_speaker: s31 && Boolean(definition.chips?.audio) && bindings.includes('bluetooth-speaker')
+  }
+  if (result.bluetooth_speaker) {
+    // One host stack per firmware: the speaker is Classic Bluetooth on Bluedroid,
+    // the LE APIs and OTA run on NimBLE.
+    if (capabilities.ble) {
+      fail('BluetoothSpeaker cannot be built together with Bluetooth LE (BLE, BLEServer, PhoneLink or gea.ota.ble): the chip runs one Bluetooth stack per firmware.', ExitCode.usage)
+    }
+    result.audio = true
+  }
+  return result
+}
+
 export function parseAnalysis(output) {
   const bindings = output.match(/^bindings=(.*)$/m)?.[1]?.split(';').filter(Boolean) ?? []
   const features = output.match(/^features=(.*)$/m)?.[1]?.split(';').filter(Boolean) ?? []
