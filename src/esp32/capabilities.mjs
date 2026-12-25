@@ -225,7 +225,10 @@ export function manifestRequestsBleOta(packageJson) {
   return packageJson?.gea?.ota?.ble === true
 }
 
-export function analyzeApp(ctx, app, { env = ctx.env || process.env } = {}) {
+// `target` is the manifest target the scan is for (esp32, rp2350, web): the
+// plugin then follows that target's gea.targets.<target>.moduleAliases, as the
+// build does, so a module the target replaces cannot link its stacks.
+export function analyzeApp(ctx, app, { env = ctx.env || process.env, target = '' } = {}) {
   const compiler = path.join(ctx.compilerPackageDir || '', 'dist', 'cli.js')
   const plugin = path.join(ctx.pluginPackageDir || '', 'dist', 'index.js')
   if (!ctx.compilerPackageDir || !exists(compiler)) {
@@ -234,7 +237,8 @@ export function analyzeApp(ctx, app, { env = ctx.env || process.env } = {}) {
   if (!ctx.pluginPackageDir || !exists(plugin)) {
     fail(`@geastack/geatsc-plugin-gea is not installed in this project (expected ${plugin}).`, ExitCode.missingDependency)
   }
-  const output = execFileSync(process.execPath, [compiler, 'analyze', path.join(app.root, app.entry), '--plugin', plugin], {
+  const targetOption = target ? ['--plugin-option', `gea.target=${target}`] : []
+  const output = execFileSync(process.execPath, [compiler, 'analyze', path.join(app.root, app.entry), '--plugin', plugin, ...targetOption], {
     cwd: ctx.compilerPackageDir,
     encoding: 'utf8',
     env,

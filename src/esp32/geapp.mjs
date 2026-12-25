@@ -853,7 +853,7 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
 
   // A program compiles against Home's runtime: a Worker in a Home built
   // without realms throws on the device and resets it. Refuse here instead.
-  if (resolveAppCapabilities(ctx, app, { env }).features.includes('worker-realms') && !home.flags.includes('-DGEA_RUNTIME_REALMS=1')) {
+  if (resolveAppCapabilities(ctx, app, { env, target: 'esp32' }).features.includes('worker-realms') && !home.flags.includes('-DGEA_RUNTIME_REALMS=1')) {
     fail(`${app.id} starts a Worker, but Home ${sdk.home} was built without worker realms. Set "workers": true in Home's gea.targets.esp32.geapp, rebuild and flash Home, then build ${app.id} again.`, ExitCode.buildFailed)
   }
 

@@ -125,7 +125,7 @@ export function buildRp2350({ ctx, selection, app = null, env, dryRun = false, s
   const cmake = cmakeBinary(toolEnv)
   const buildDir = rp2350BuildDir(ctx, selection)
   const buildConfig = writeBuildConfig(buildDir, resolvedBuild)
-  const features = app ? resolveAppCapabilities(ctx, app, { env }).features : []
+  const features = app ? resolveAppCapabilities(ctx, app, { env, target: 'rp2350' }).features : []
   const defines = rp2350RendererDefines(resolvedBuild, features)
   const configure = ['-S', selection.targetDir, '-B', buildDir, `-DGEA_BUILD_CONFIG_FILE=${buildConfig.cmake}`, `-DGEA_BUILD_CONFIG_JSON=${buildConfig.json}`, `-DGEA_BUILD_CONFIG_HASH=${buildConfig.hash}`, `-DGEA_EMBEDDED_APP_DEFINES=${defines.join(';')}`]
   if (resolvedBuild.cssDevicePixelRatio) configure.push(`-DGEA_EMBEDDED_CSS_DEVICE_PIXEL_RATIO=${resolvedBuild.cssDevicePixelRatio}`)

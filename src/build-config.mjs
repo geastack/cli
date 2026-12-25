@@ -376,7 +376,7 @@ export function resolveAppBuildConfig(input) {
       compilerPackageDir: env.GEA_COMPILER_DIR || resolveInstalledPackageDir('@geastack/compiler', app.root),
       pluginPackageDir: env.GEA_PLUGIN_DIR || resolveInstalledPackageDir('@geastack/geatsc-plugin-gea', app.root),
       env,
-    }, app, { env })
+    }, app, { env, target: platform })
     if (platform === 'esp32') capabilities = withBoardPeripherals(capabilities, input.targetDefinition ? JSON.parse(fs.readFileSync(input.targetDefinition, 'utf8')) : null)
   }
   return resolveBuildConfig({ ...input, capabilities })

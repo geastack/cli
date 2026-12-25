@@ -663,7 +663,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   if (!selection.targetDir || !existsSync(path.join(selection.targetDir, 'CMakeLists.txt'))) {
     fail(`ESP32 target '${selection.target}' has no project directory (${selection.targetDir || 'unset'}). Is @geastack/targets installed?`, ExitCode.missingDependency)
   }
-  const capabilities = app ? resolveAppCapabilities(ctx, app, { env }) : { network: false, ble: false, bleApi: false, audio: false, bindings: [], features: [] }
+  const capabilities = app ? resolveAppCapabilities(ctx, app, { env, target: 'esp32' }) : { network: false, ble: false, bleApi: false, audio: false, bindings: [], features: [] }
   if (bleOta) capabilities.ble = true
   const boardDefinition = selection.targetDefinition ? JSON.parse(readFileSync(selection.targetDefinition, 'utf8')) : null
   Object.assign(capabilities, withBoardPeripherals(capabilities, boardDefinition))

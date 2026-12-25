@@ -303,6 +303,15 @@ same thing for any native target.
   target, because the boundary they describe is the app's, not a board's. On
   Windows they follow the plugins of the app's dependencies and its own
   `geatsc-plugin.mjs`, which compose rather than replace each other.
+- `moduleAliases` — exact import specifiers redirected to files of the app,
+  `{ "<specifier>": "<file>" }`. At the top level of `gea` they apply to every
+  native target. Under a target (`gea.targets.esp32.moduleAliases`,
+  `gea.targets.macos.moduleAliases`, ...) they apply to that target only and
+  win over a top-level alias for the same specifier. That is how an app that
+  also builds for the Mac keeps its Mac-only modules out of a board's firmware:
+  the board's build compiles the app's stand-in for them instead. The
+  capability scan follows the same aliases, so a stack only the replaced
+  module uses (Bluetooth, say) is not linked.
 - `defines` — preprocessor macros, as an object or as `NAME=value` strings; a
   value of `true` emits a bare define and `false` drops the entry. These apply
   to the **whole** native build: a macro that sizes a framework type changes
