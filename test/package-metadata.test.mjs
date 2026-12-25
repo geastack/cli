@@ -20,7 +20,13 @@ test('package metadata publishes scoped public npm packages with a local gea bin
   assert.equal(createPackage.private, undefined)
   assert.equal(createPackage.publishConfig.access, 'public')
   assert.equal(createPackage.bin['create-geastack'], 'bin/create-geastack.mjs')
-  // The scaffolder is a thin bin over the CLI; it pins the CLI it was released with.
-  assert.equal(createPackage.dependencies['@geastack/cli'], `^${geaPackage.version}`)
+  // The scaffolder is a thin bin over the CLI. Its range names a CLI that is already on npm (the lockfile
+  // resolves it there), so it may trail the version being released by a patch, and must still accept it.
+  const pinned = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(createPackage.dependencies['@geastack/cli'])
+  assert.ok(pinned, 'create-geastack depends on a caret range of @geastack/cli')
+  const [major, minor, patch] = geaPackage.version.split('.').map(Number)
+  assert.deepEqual([Number(pinned[1]), Number(pinned[2])], [major, minor])
+  assert.ok(major > 0 || minor > 0, 'a caret range on 0.0.x accepts one version only')
+  assert.ok(Number(pinned[3]) <= patch, 'the range accepts the CLI version being released')
   assert.ok(createPackage.files.includes('bin/'))
 })

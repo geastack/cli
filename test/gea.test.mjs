@@ -239,7 +239,7 @@ test('build configures and builds the app in its own ESP-IDF build directory', a
     '-DGEA_EMBEDDED_APP_GEATSC_PLUGINS=',
     '-DGEA_EMBEDDED_CAPABILITY_NETWORK=1', '-DGEA_EMBEDDED_CAPABILITY_BLE=0', '-DGEA_EMBEDDED_CAPABILITY_AUDIO=1',
     '-DGEA_EMBEDDED_CAPABILITY_WEBSOCKET=0',
-    '-DGEA_EMBEDDED_CAPABILITY_CAMERA=0', '-DGEA_EMBEDDED_CAPABILITY_RTC=0', '-DGEA_EMBEDDED_CAPABILITY_H264=1', 'reconfigure'
+    '-DGEA_EMBEDDED_CAPABILITY_CAMERA=0', '-DGEA_EMBEDDED_CAPABILITY_DEVICE_IO=1', '-DGEA_EMBEDDED_CAPABILITY_RTC=0', '-DGEA_EMBEDDED_CAPABILITY_H264=1', 'reconfigure'
   ])
   assert.match(dry.out, new RegExp(`^${escapeRegex(configureHead)} -DGEA_BUILD_CONFIG_HASH=[a-f0-9]{64} ${escapeRegex(configureTail)}$`, 'm'))
   assert.match(dry.out, new RegExp(`^${escapeRegex(formatCommand(['cmake', '--build', binaryDir, '--parallel', '8']))}$`, 'm'))
