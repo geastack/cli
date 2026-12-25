@@ -1,6 +1,6 @@
 {
   "name": "create-geastack",
-  "version": "0.1.47",
+  "version": "0.1.48",
   "description": "Project scaffolder for GeaStack apps: `npx create-geastack my-app` or `npm create geastack my-app`.",
   "license": "Apache-2.0",
   "repository": {
