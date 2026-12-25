@@ -175,6 +175,24 @@ hang the board.
 A board on firmware older than the alias-discovery work answers `PING` without
 the `ip` and `mac` fields. Nothing breaks; the address simply reads as unknown.
 
+An app adds verbs of its own with `DeviceConsole.addCommand` (see the core
+package README). They run on the app thread while the console goes on reading,
+and answer `GEADEV:OK <VERB> key=value ...` or `GEADEV:ERR <VERB> <code> ...`
+once, now or later. Lines are at most 511 characters, and the console never
+logs a request's arguments.
+
+Three answers come without the app's fields, so a request id the app echoes
+back is missing from them:
+
+- `GEADEV:ERR <VERB> busy`, from the console itself: eight requests are
+  waiting, the arguments are longer than a request may be, or the app thread
+  cannot take the request;
+- `GEADEV:ERR <VERB> unavailable`, from the console itself: the verb is
+  registered but has no handler, as between an app's unmount and the next
+  mount;
+- `GEADEV:ERR <VERB> internal-error`: the app's handler threw before it
+  answered.
+
 ### HTTP on port 8080
 
 The same server that serves over-the-air updates carries the display knobs,
