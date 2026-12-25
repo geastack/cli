@@ -172,6 +172,11 @@ sequence drops the chip into ROM download mode, where it stops answering and
 waits for a firmware image. Any tool that asserts those lines will appear to
 hang the board.
 
+A firmware built with `gea.targets.esp32.deviceConsole: "release"` (the
+default of `gea build --release-image`) answers only `PING`, `APP` and the
+verbs the app added; every other verb gets
+`GEADEV:ERR unknown-command command=<VERB>`.
+
 A board on firmware older than the alias-discovery work answers `PING` without
 the `ip` and `mac` fields. Nothing breaks; the address simply reads as unknown.
 

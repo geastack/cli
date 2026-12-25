@@ -22,6 +22,7 @@ import { writePartitionTable } from './partitions-from-manifest.mjs'
 import { listAppSources } from './source-set.mjs'
 import { writeFlashPlan } from './partitions.mjs'
 import { generateWifiConfig } from './wifi-config.mjs'
+import { assertReleaseSdkconfig, writeReleaseImage } from './release-image.mjs'
 import { hint, warn } from '../report.mjs'
 import { dependencyGeatscPlugins } from '../geatsc-plugins.mjs'
 import { onPath } from '../toolchain.mjs'
@@ -39,9 +40,12 @@ function safePathFragment(value) {
   return String(value).replace(/[^A-Za-z0-9_.-]/g, '_')
 }
 
-export function esp32BuildDir(ctx, selection, appId, env = ctx.env || process.env) {
+export function esp32BuildDir(ctx, selection, appId, env = ctx.env || process.env, { release = false } = {}) {
   if (!appId) return path.join(ctx.buildRoot, selection.target, 'default')
   let key = safePathFragment(appId)
+  // A release image builds apart, so switching between it and the development
+  // build never rebuilds either from scratch.
+  if (release) key = `${key}__release`
   const variant = env.GEA_IDF_BUILD_VARIANT || ''
   if (variant) {
     if (!/^[A-Za-z0-9._-]+$/.test(variant)) {
@@ -176,7 +180,7 @@ export function requireEspIdf(env, log, selection = null) {
 
 // The per-app sdkconfig policy: development logging, the board's stack
 // sizes, the S3 instruction cache and the BLE host exactly as the app needs.
-export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, bleOta, partitionCsv, boardConsole, boardPsram, boardRgbPanel, boardWireless = null, boardCamera = null, boardCache = null, boardChipRevision = 0, geappHost = false }) {
+export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, bleOta, partitionCsv, boardConsole, boardPsram, boardRgbPanel, boardWireless = null, boardCamera = null, boardCache = null, boardChipRevision = 0, geappHost = false, releaseImage = false }) {
   const set = (key, value) => sdkconfig.set(key, value)
   const unset = (key) => sdkconfig.unset(key)
   // A board value the app's own defaults may replace. Every value this policy
@@ -551,7 +555,10 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
   // under heap exhaustion can raise it in its own defaults.
   board('CONFIG_COMPILER_CXX_EXCEPTIONS_EMG_POOL_SIZE', '0')
 
-  unset('CONFIG_GEA_EMBEDDED_PRODUCTION_LOCKDOWN')
+  // Production lockdown (no frame/heap logs, no diagnostics server) is what a
+  // release image ships with; development builds keep their logs.
+  if (releaseImage) set('CONFIG_GEA_EMBEDDED_PRODUCTION_LOCKDOWN', 'y')
+  else unset('CONFIG_GEA_EMBEDDED_PRODUCTION_LOCKDOWN')
   for (const level of ['NONE', 'ERROR', 'WARN', 'DEBUG', 'VERBOSE']) unset(`CONFIG_LOG_DEFAULT_LEVEL_${level}`)
   set('CONFIG_LOG_DEFAULT_LEVEL_INFO', 'y')
   set('CONFIG_LOG_DEFAULT_LEVEL', '3')
@@ -657,9 +664,10 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
 // Resolves every input of an ESP32 build without running it: build dir,
 // sdkconfig, generated headers, cache arguments and the child environment.
 /**
- * @param {{ ctx: object, selection: object, app?: object | null, env?: Record<string, string | undefined>, log?: (message?: string) => void, bleOta?: boolean, dryRun?: boolean }} input
+ * @param {{ ctx: object, selection: object, app?: object | null, env?: Record<string, string | undefined>, log?: (message?: string) => void, bleOta?: boolean, dryRun?: boolean, releaseImage?: boolean }} input
  */
-export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env || process.env, log = () => {}, bleOta = false, dryRun = false }) {
+export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env || process.env, log = () => {}, bleOta = false, dryRun = false, releaseImage = false }) {
+  if (releaseImage && !app) fail('--release-image builds an app: pass --app <id> or run inside the app folder.', ExitCode.usage)
   if (!selection.targetDir || !existsSync(path.join(selection.targetDir, 'CMakeLists.txt'))) {
     fail(`ESP32 target '${selection.target}' has no project directory (${selection.targetDir || 'unset'}). Is @geastack/targets installed?`, ExitCode.missingDependency)
   }
@@ -698,7 +706,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   const buildCapabilities = env.GEA_NATIVE_DEBUGGER === '1' ? { ...capabilities, features: capabilities.features.filter(f => !f.startsWith('runtime-analysis-')) } : capabilities
   const resolvedBuild = resolveBuildConfig({ app: app && env.GEA_NATIVE_DEBUGGER === '1' ? appForNativeDebugger(app, 'esp32') : app, platform: 'esp32', board: selection.target, boardContext: { ctx, boardName: selection.boardName }, targetBase: selection.targetBase, targetDefinition: selection.targetDefinition, targetsRoot: ctx.targetsRoot, env, capabilities: buildCapabilities })
   const idfTarget = selection.idfTarget || 'esp32s3'
-  const buildDir = esp32BuildDir(ctx, selection, app?.id, env)
+  const buildDir = esp32BuildDir(ctx, selection, app?.id, env, { release: releaseImage })
   // Everything CMake is told about -- its binary directory and the files the
   // CLI generates for it -- is spelled with the short path, so no object or
   // dependency file is ever named through the long one.
@@ -727,6 +735,13 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
     if (appDisplay.gridStrips === true) resolvedBuild.defines.push('GEA_EMBEDDED_STAGE_GRID_STRIPS=1')
     if (appDisplay.present === 'async') resolvedBuild.defines.push('GEA_EMBEDDED_DISPLAY_ASYNC_PRESENT=1')
     else if (appDisplay.present && appDisplay.present !== 'sync') throw new Error(`gea.targets.esp32.display.present must be 'sync' or 'async', not '${appDisplay.present}'.`)
+  }
+  // gea.targets.esp32.deviceConsole: what the GEADEV console answers. 'full'
+  // (the default) is every command, 'release' only PING, APP and the commands
+  // the app added, and 'off' starts no console. A release image uses 'release'
+  // unless the app chose 'off'.
+  for (const define of releaseBuildDefines(appEsp32Config?.deviceConsole || '', releaseImage)) {
+    if (!resolvedBuild.defines.includes(define)) resolvedBuild.defines.push(define)
   }
   const { file: sdkconfigFile, defaultsFile, regenerated } = prepareBuildLocalSdkconfig(selection.targetDir, binaryDir, appSdkconfigFile, JSON.stringify(resolvedBuild.overclock?.clockSpeeds), selection.targetDefinition, boardSdkconfigFile)
   if (regenerated) log('sdkconfig defaults changed; the generated sdkconfig was rebuilt from them')
@@ -990,7 +1005,11 @@ function preparePartitions(app, config, buildDir, targetId) {
     for (const [name, value] of Object.entries(appNative)) childEnv[name] = value ? cmakeValue(value) : ''
     if (bleOta) childEnv.GEA_EMBEDDED_BLE_OTA = '1'
     log(`App capabilities: network=${capabilities.network ? 1 : 0} ble=${capabilities.ble ? 1 : 0} audio=${capabilities.audio ? 1 : 0}`)
-    generateWifiConfig(app.root, path.join(binaryDir, 'apps', app.id, 'wifi_config.h'))
+    // A release image never carries the developer's network.
+    generateWifiConfig(app.root, path.join(binaryDir, 'apps', app.id, 'wifi_config.h'), { ignoreDotEnv: releaseImage })
+    // core's dotenv-defines.mjs reads this and leaves GEA_WIFI_* out of the
+    // values it inlines from .env.
+    childEnv.GEA_EMBEDDED_RELEASE = releaseImage ? '1' : '0'
   }
 
   const sdkconfig = applySdkconfigPolicy(new Sdkconfig(sdkconfigFile, defaultsFile, appSdkconfigFile, boardSdkconfigFile), {
@@ -1008,7 +1027,8 @@ function preparePartitions(app, config, buildDir, targetId) {
     boardCamera,
     boardCache,
     boardChipRevision,
-    geappHost
+    geappHost,
+    releaseImage
   })
   applyClocks(sdkconfig, clocks)
   sdkconfig.save()
@@ -1016,6 +1036,16 @@ function preparePartitions(app, config, buildDir, targetId) {
   const defaultsArg = [defaultsFile, boardSdkconfigFile, appSdkconfigFile].filter(Boolean).join(';')
   const sourceSet = app ? listAppSources(app.root) : []
   return { targetDir: selection.targetDir, overclock: clocks, buildDir, binaryDir, sdkconfigFile, defaultsFile, appSdkconfigFile, defaultsArg, idfArgs, childEnv, capabilities, sourceSet, images: buildImages(buildDir) }
+}
+
+// The defines a console profile and a release image add to the app's own.
+export function releaseBuildDefines(deviceConsole, releaseImage) {
+  const profile = releaseImage ? (deviceConsole === 'off' ? 'off' : 'release') : deviceConsole || 'full'
+  const defines = []
+  if (profile === 'off') defines.push('GEA_EMBEDDED_DEVICE_CONTROL=0')
+  if (profile === 'release') defines.push('GEA_EMBEDDED_DEVICE_CONSOLE_RELEASE=1')
+  if (releaseImage) defines.push('GEA_EMBEDDED_RELEASE=1')
+  return defines
 }
 
 // Home's program ABI: what every program shares with Home beyond what its
@@ -1247,13 +1277,13 @@ export function acquireHeavyBuildLock({ ctx, env, label, stderr }) {
   }
 }
 
-export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx.env || process.env, bleOta = false, dryRun = false, verbose = false, stdout = console.log, stderr = console.error, configureOnly = false, output = '' }) {
+export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx.env || process.env, bleOta = false, dryRun = false, verbose = false, stdout = console.log, stderr = console.error, configureOnly = false, output = '', releaseImage = false }) {
   // On a terminal the toolchain, target and capability lines fold into one
   // dim line; the spinner labels name each phase.
   const quiet = quietSteps(env, verbose)
   const detail = quiet ? () => {} : stdout
   const idf = requireEspIdf(env, detail, selection)
-  const prepared = prepareEsp32Build({ ctx, selection, app, env: idf.env, log: detail, bleOta, dryRun })
+  const prepared = prepareEsp32Build({ ctx, selection, app, env: idf.env, log: detail, bleOta, dryRun, releaseImage })
   prepared.targetDir = selection.targetDir
   if (quiet) hint(stdout, buildSummaryLine(idf, selection, prepared.capabilities))
 
@@ -1269,6 +1299,7 @@ export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx
 
     detail(app ? `Building firmware for app '${app.id}' in ${prepared.buildDir}...` : 'Building firmware...')
     await ensureConfigured({ idf, prepared, env: buildEnv, dryRun, verbose, stdout, stderr })
+    if (releaseImage && !dryRun) assertReleaseSdkconfig(prepared.sdkconfigFile)
     const build = (label) => runInTarget('cmake', ['--build', prepared.binaryDir, '--parallel', buildJobs(buildEnv)], {
       cwd: selection.targetDir,
       env: buildEnv,
@@ -1313,7 +1344,21 @@ export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx
   }
 
   if (!dryRun && prepared.overclock) verifyClocks(readFileSync(prepared.sdkconfigFile, 'utf8'), prepared.overclock)
-  publishEsp32Output({ ctx, app, images: prepared.images, output, dryRun, stdout })
+  // With --release-image, --output names the release directory instead.
+  publishEsp32Output({ ctx, app, images: prepared.images, output: releaseImage ? '' : output, dryRun, stdout })
+  if (releaseImage) {
+    const binaryDir = prepared.binaryDir || prepared.buildDir
+    prepared.release = await writeReleaseImage({
+      ctx,
+      selection,
+      app,
+      binaryDir,
+      output,
+      dryRun,
+      stdout,
+      runEsptool: (args) => runInTarget(idf.python, ['-m', 'esptool', ...args], { cwd: binaryDir, env: buildEnv, dryRun, verbose, label: 'Merging the release image', logFile: path.join(prepared.buildDir, 'gea-build.log'), stdout, stderr })
+    })
+  }
   return prepared
 }
 

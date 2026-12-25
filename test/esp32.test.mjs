@@ -428,7 +428,7 @@ test('the build directory links to the short one, kept across builds and fresh a
   assert.ok(!existsSync(path.join(binaryDir, 'gea_embedded.bin')), 'and the next build starts clean')
 })
 
-function policy(t, { boardName = 'amoled', idfTarget = 'esp32s3', defaults = '', appDefaults = '', existing = '', app = { id: 'watch' }, capabilities = {}, bleOta = false, boardConsole = null, boardCamera = null, boardRgbPanel = false }) {
+function policy(t, { boardName = 'amoled', idfTarget = 'esp32s3', defaults = '', appDefaults = '', existing = '', app = { id: 'watch' }, capabilities = {}, bleOta = false, boardConsole = null, boardCamera = null, boardRgbPanel = false, releaseImage = false }) {
   const fixture = createFixture(t)
   const dir = path.join(fixture.root, 'policy')
   mkdirSync(dir, { recursive: true })
@@ -443,7 +443,8 @@ function policy(t, { boardName = 'amoled', idfTarget = 'esp32s3', defaults = '',
     bleOta,
     boardConsole,
     boardCamera,
-    boardRgbPanel
+    boardRgbPanel,
+    releaseImage
   })
   return sdkconfig.text
 }
@@ -464,6 +465,11 @@ test('S3 driver bounce buffers leave SRAM for networking and respect app cache o
   assert.match(policy(t, network), /^CONFIG_ESP32S3_DATA_CACHE_32KB=y$/m)
   assert.match(policy(t, panel), /^CONFIG_ESP32S3_DATA_CACHE_64KB=y$/m)
   assert.match(policy(t, { ...network, appDefaults: 'CONFIG_ESP32S3_DATA_CACHE_64KB=y\n' }), /^CONFIG_ESP32S3_DATA_CACHE_64KB=y$/m)
+})
+
+test('a release image builds with production lockdown', (t) => {
+  assert.match(policy(t, { releaseImage: true }), /^CONFIG_GEA_EMBEDDED_PRODUCTION_LOCKDOWN=y$/m)
+  assert.match(policy(t, {}), /^# CONFIG_GEA_EMBEDDED_PRODUCTION_LOCKDOWN is not set$/m)
 })
 
 test('the sdkconfig policy sets development logging, stacks and the S3 instruction cache', (t) => {

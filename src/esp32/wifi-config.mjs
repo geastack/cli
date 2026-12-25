@@ -57,8 +57,9 @@ export function wifiConfigContents(values) {
   ].join('\n')
 }
 
-export function generateWifiConfig(appDir, outputFile) {
-  const contents = wifiConfigContents(readDotEnv(path.join(appDir, '.env')))
+// `ignoreDotEnv` (release images): compile no network in, whatever .env says.
+export function generateWifiConfig(appDir, outputFile, { ignoreDotEnv = false } = {}) {
+  const contents = wifiConfigContents(ignoreDotEnv ? {} : readDotEnv(path.join(appDir, '.env')))
   fs.mkdirSync(path.dirname(outputFile), { recursive: true })
   let current = ''
   try {

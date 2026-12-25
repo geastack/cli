@@ -135,7 +135,7 @@ export async function buildCommand(ctx, parsed, rest, options) {
         await buildGeapp({ ctx, selection, app, env, homeId: option(parsed, 'home', 'home'), install: flag(parsed, 'install'), sdkFile, stdout: base.stdout, stderr: base.stderr })
         return 0
       }
-      await buildEsp32Firmware({ ctx, selection, app, env, bleOta: bleOtaRequested(parsed, app, env), dryRun: base.dryRun, verbose: flag(parsed, 'verbose'), stdout: base.stdout, stderr: base.stderr, configureOnly: flag(parsed, 'configure-only'), output: option(parsed, 'output', '') })
+      await buildEsp32Firmware({ ctx, selection, app, env, bleOta: bleOtaRequested(parsed, app, env), dryRun: base.dryRun, verbose: flag(parsed, 'verbose'), stdout: base.stdout, stderr: base.stderr, configureOnly: flag(parsed, 'configure-only'), output: option(parsed, 'output', ''), releaseImage: flag(parsed, 'release-image') })
       return 0
     }
     case 'rp2350-pico':

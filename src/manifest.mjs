@@ -127,6 +127,9 @@ export function validateApp(app) {
     if (config.sdkconfig && !exists(path.join(app.root, config.sdkconfig))) {
       errors.push(`${where('sdkconfig')} does not exist: ${config.sdkconfig}`)
     }
+    if (config.deviceConsole && !['full', 'release', 'off'].includes(config.deviceConsole)) {
+      errors.push(`${where('deviceConsole')} must be 'full', 'release' or 'off', not '${config.deviceConsole}'`)
+    }
     const checkPartitions = (table, field) => {
       if (typeof table === 'string' && !exists(path.join(app.root, table))) {
         errors.push(`${where(field)} does not exist: ${table}`)
@@ -441,7 +444,7 @@ export function normalizeDefines(raw) {
 
 
 function emptyTargetConfig() {
-  return { nativeSources: [], providers: {}, tsconfig: '', nativeIncludeDirectories: [], nativeSystemLibraries: [], nativeResources: {}, nativeLibraries: [], frameworks: [], ldFragments: [], componentDirs: [], componentRequires: [], linkOptions: [], embedFiles: {}, partitions: null, partitionsByTarget: {}, sdkconfig: '', psram: null, flashFreq: 0, display: null, boardSettings: {}, prebuild: '', output: '', geapp: null }
+  return { nativeSources: [], providers: {}, tsconfig: '', nativeIncludeDirectories: [], nativeSystemLibraries: [], nativeResources: {}, nativeLibraries: [], frameworks: [], ldFragments: [], componentDirs: [], componentRequires: [], linkOptions: [], embedFiles: {}, partitions: null, partitionsByTarget: {}, sdkconfig: '', psram: null, flashFreq: 0, display: null, deviceConsole: '', boardSettings: {}, prebuild: '', output: '', geapp: null }
 }
 
 function normalizeStringList(raw) {
@@ -533,6 +536,9 @@ function normalizeTargetConfig(raw) {
       // How the RGB panel's repaints reach PSRAM, for apps that redraw the whole
       // screen every frame (games): { copyBack: 'dma', bounceRows, gridStrips }.
       display: value.display && typeof value.display === 'object' && !Array.isArray(value.display) ? { ...value.display } : null,
+      // The GEADEV console's command set: 'full' (the default), 'release' (PING,
+      // APP and the app's own commands) or 'off'.
+      deviceConsole: typeof value.deviceConsole === 'string' ? value.deviceConsole.trim() : '',
       boardSettings: normalizeBoardSettings(value.boards),
       prebuild: typeof value.prebuild === 'string' ? value.prebuild.trim() : '',
       output: typeof value.output === 'string' && value.output.trim() ? normalizeManifestRelativePath(value.output) : '',

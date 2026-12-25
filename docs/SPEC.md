@@ -55,6 +55,61 @@ gea build --app notes-native --target macos
 gea build --app css-3d-cube --target android
 ```
 
+`--release-image` (ESP32) builds the firmware a person flashes onto a board
+they own, from a web page or with `esptool write-flash 0x0 <image>`:
+
+```sh
+gea build --board amoled --release-image                 # -> .gea/build/release/<board target>/<app id>/
+gea build --board amoled --release-image --output dist/firmware
+```
+
+It builds in its own directory (`app-builds/<app>__release`), so switching
+between it and the development build rebuilds neither from scratch, and it
+differs from a development build in what it leaves out:
+
+- no Wi-Fi network from `.env` (neither the build-time define nor
+  `process.env.GEA_WIFI_*` in the app's code);
+- `System.isReleaseBuild()` is true (`GEA_EMBEDDED_RELEASE=1` for the whole
+  build), production lockdown (`CONFIG_GEA_EMBEDDED_PRODUCTION_LOCKDOWN`: no
+  frame or heap logs, no diagnostics server), and no Wi-Fi OTA server, which
+  would take an image from anyone on the network;
+- the release console profile (`deviceConsole` below), unless the app turned
+  the console off;
+- the real eFuses: the build refuses an sdkconfig with `CONFIG_EFUSE_VIRTUAL`.
+
+What it keeps:
+
+- every other `.env` value the app reads as `process.env.<KEY>`, compiled in
+  as a string as in a development build. Keep anything secret out of `.env`
+  for a release image;
+- BLE OTA, when the app asks for it (`gea.ota.ble`). Its writes need an
+  encrypted link, which any device in range gets by pairing (Just Works),
+  and it takes any image. Signed updates are the app's own concern.
+
+The directory holds `<app>-<version>.bin`, the merged image (esptool
+`merge-bin` over `flasher_args.json`, starting at offset 0 and not padded to
+the flash size), each part it was merged from (`bootloader.bin`,
+`partition-table.bin`, `ota-data.bin`, `app.bin`, and any data partition
+payloads), and `manifest.json`:
+
+```json
+{"schema":1,"app":"<id>","version":"<semver>","chip":"esp32s3","board":"<board target>",
+ "flash":{"mode":"dio","frequency":"80m","size":"32MB"},
+ "image":{"file":"<app>-<version>.bin","offset":0,"size":<bytes>,"sha256":"<hex>"},
+ "parts":[{"name":"bootloader","file":"bootloader.bin","offset":0,"size":<bytes>,"sha256":"<hex>"}, ...]}
+```
+
+A new release first removes the files the previous `manifest.json` in the
+directory names, and nothing else, so `--output` may share a directory.
+The version is package.json's `version`.
+
+Written at 0x0, the image replaces the flash from there to the end of the
+app, the gaps between its parts included (`merge-bin` fills them with
+`0xFF`). That erases the NVS partition (settings, the secure store, the
+stored Wi-Fi network), so the board starts unset. Partitions past the end of
+the app, such as a `storage` partition that holds `localStorage`, keep what
+they held.
+
 ### `gea setup`
 
 Runs one-time target initialization for a board or built-in target.
@@ -342,6 +397,13 @@ same thing for any native target.
   app's value is what gets written -- the S3 instruction-cache size, the main
   and IPC task stacks, and the PSRAM malloc placement, all of which decide how
   much internal SRAM is left for an app's own DMA buffers and real-time arenas.
+- `deviceConsole` — what the `GEADEV` console on the USB serial port answers.
+  `"full"` (the default) is every command `gea devctl` uses. `"release"`
+  answers `PING`, `APP` and the commands the app added with
+  `DeviceConsole`, and nothing that reads or writes files, captures the
+  screen or audio, installs firmware or changes the network. `"off"` starts no
+  console (`GEA_EMBEDDED_DEVICE_CONTROL=0`). `--release-image` always uses
+  `"release"` unless the app chose `"off"`.
 - `prebuild` — a command run before the build, for generating the files the
   fields above refer to.
 - `output` — where to copy the finished application image after every

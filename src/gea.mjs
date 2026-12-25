@@ -345,6 +345,7 @@ ${heading('Native desktop, mobile and watch apps (scripts ship in @geastack/appl
 ${heading('Build and deploy (device commands take --board <alias>, see gea boards list; with one registered board it can be left out):')}
   gea config --board <alias> [--app <id>]        effective build settings and their origins (JSON)
   gea build --board <alias> [--app <id>]         build firmware (ESP-IDF / Pico SDK / geaos)  [--verbose] [--output file.bin]
+      --release-image [--output dir]             ESP32 release: one image to write at 0x0, its parts and manifest.json
   gea flash --board <alias> [--app <id>]         build + flash over USB   [--monitor] [--manual-boot] [--no-reset] [--flash-baud N]
       --slot ota_N [--image file]                stage an app image into an OTA slot only
       --slot-image ota_N=file ...                provision several prebuilt images
