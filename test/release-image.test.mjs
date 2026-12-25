@@ -5,8 +5,9 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { releaseBuildDefines } from '../src/esp32/build.mjs'
-import { assertReleaseSdkconfig, mergeBinArgs, releaseImageDir, releaseParts, writeReleaseImage } from '../src/esp32/release-image.mjs'
+import { prepareEsp32Build, releaseBuildDefines } from '../src/esp32/build.mjs'
+import { ExitCode } from '../src/errors.mjs'
+import { assertImageOptions, assertReleaseSdkconfig, mergeBinArgs, releaseImageDir, releaseManifest, releaseParts, writeReleaseImage } from '../src/esp32/release-image.mjs'
 import { wifiConfigContents } from '../src/esp32/wifi-config.mjs'
 
 function tempDir(t) {
@@ -115,6 +116,81 @@ test('a release image writes the merged image, its parts and the fixed manifest'
   assert.equal(readFileSync(path.join(dir, 'notes.bin'), 'utf8'), 'mine')
   assert.equal(readFileSync(path.join(root, '.gea', 'build', 'release', 'esp32-s3-touch-amoled-2.06', 'outside.bin'), 'utf8'), 'outside')
   assert.equal(releaseImageDir(ctx, selection, app, 'dist/fw'), path.join(root, 'dist', 'fw'))
+})
+
+// Stand-in for esptool merge-bin: the parts at their offsets, unpadded.
+function fakeMergeBin(files) {
+  return async (args) => {
+    const merged = Buffer.alloc(0x20000 + files['gea_embedded.bin'].length, 0xff)
+    files['bootloader/bootloader.bin'].copy(merged, 0)
+    files['partition_table/partition-table.bin'].copy(merged, 0x8000)
+    files['ota_data_initial.bin'].copy(merged, 0xf000)
+    files['gea_embedded.bin'].copy(merged, 0x20000)
+    writeFileSync(args[args.indexOf('--output') + 1], merged)
+  }
+}
+
+test('a development image writes the same files, in its own directory, marked development', async (t) => {
+  const root = tempDir(t)
+  const build = path.join(root, 'build')
+  const files = fakeBuild(build)
+  const ctx = { cwd: root, buildRoot: path.join(root, '.gea', 'build') }
+  const selection = { target: 'esp32-s3-touch-amoled-2.06', targetDir: build }
+  const app = { id: 'recorder', version: '1.2.3' }
+  const dir = releaseImageDir(ctx, selection, app, '', { development: true })
+  assert.equal(dir, path.join(root, '.gea', 'build', 'merged', 'esp32-s3-touch-amoled-2.06', 'recorder'))
+  assert.equal(releaseImageDir(ctx, selection, app, 'dist/dev', { development: true }), path.join(root, 'dist', 'dev'))
+  assert.throws(() => releaseImageDir(ctx, selection, app, true, { development: true }), /--output needs a directory with --merged-image/)
+  // As for a release, only the files the previous manifest names go.
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(dir, 'recorder-1.2.2.bin'), 'old')
+  writeFileSync(path.join(dir, 'notes.bin'), 'mine')
+  writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ image: { file: 'recorder-1.2.2.bin' }, parts: [] }))
+
+  const lines = []
+  const development = await writeReleaseImage({ ctx, selection, app, binaryDir: build, development: true, stdout: (line) => lines.push(line), runEsptool: fakeMergeBin(files) })
+  const release = await writeReleaseImage({ ctx, selection, app, binaryDir: build, stdout: () => {}, runEsptool: fakeMergeBin(files) })
+  assert.equal(development.dir, dir)
+  assert.equal(release.dir, path.join(root, '.gea', 'build', 'release', 'esp32-s3-touch-amoled-2.06', 'recorder'))
+  assert.deepEqual(lines, [`Development image: ${path.join('.gea', 'build', 'merged', 'esp32-s3-touch-amoled-2.06', 'recorder', 'recorder-1.2.3.bin')} (${development.manifest.image.size} bytes, write at 0x0)`])
+
+  // The release fields, in their order, with `development` after `board`.
+  assert.deepEqual(Object.keys(development.manifest), ['schema', 'app', 'version', 'chip', 'board', 'development', 'flash', 'image', 'parts'])
+  assert.equal(development.manifest.schema, 1)
+  const { development: marked, ...rest } = development.manifest
+  assert.equal(marked, true)
+  assert.deepEqual(rest, release.manifest)
+  assert.deepEqual(Object.keys(rest), Object.keys(release.manifest))
+  assert.equal(development.manifest.image.file, 'recorder-1.2.3.bin')
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')), development.manifest)
+  for (const part of development.manifest.parts) assert.equal(sha256(readFileSync(path.join(dir, part.file))), part.sha256)
+  assert.throws(() => readFileSync(path.join(dir, 'recorder-1.2.2.bin')), /ENOENT/)
+  assert.equal(readFileSync(path.join(dir, 'notes.bin'), 'utf8'), 'mine')
+})
+
+test('a release manifest has no development field', () => {
+  const fields = {
+    app: { id: 'recorder', version: '1.2.3' }, board: 'b', chip: 'esp32s3', flash: { mode: 'dio', frequency: '80m', size: '32MB' },
+    image: { file: 'recorder-1.2.3.bin', size: 1, sha256: 'a' }, parts: []
+  }
+  const keys = ['schema', 'app', 'version', 'chip', 'board', 'flash', 'image', 'parts']
+  assert.deepEqual(Object.keys(releaseManifest(fields)), keys)
+  assert.deepEqual(Object.keys(releaseManifest({ ...fields, development: false })), keys)
+  assert.deepEqual(Object.keys(releaseManifest({ ...fields, development: true })), ['schema', 'app', 'version', 'chip', 'board', 'development', 'flash', 'image', 'parts'])
+})
+
+test('--release-image and --merged-image cannot be combined, and both need an app', () => {
+  const app = { id: 'recorder', version: '1.2.3' }
+  const usage = (pattern) => (error) => error.exitCode === ExitCode.usage && pattern.test(error.message)
+  assert.throws(() => assertImageOptions({ releaseImage: true, mergedImage: true, app }), usage(/--release-image and --merged-image .*pick one/))
+  assert.throws(() => assertImageOptions({ mergedImage: true }), usage(/--merged-image builds an app/))
+  assert.throws(() => assertImageOptions({ releaseImage: true }), usage(/--release-image builds an app/))
+  assertImageOptions({ mergedImage: true, app })
+  assertImageOptions({ releaseImage: true, app })
+  assertImageOptions({})
+  // The build checks it before it looks at the target.
+  assert.throws(() => prepareEsp32Build({ ctx: { env: {} }, selection: { target: 'esp32-s3-touch-amoled-2.06' }, app, releaseImage: true, mergedImage: true }), usage(/pick one/))
+  assert.throws(() => prepareEsp32Build({ ctx: { env: {} }, selection: { target: 'esp32-s3-touch-amoled-2.06' }, mergedImage: true }), usage(/--merged-image builds an app/))
 })
 
 test('a release image refuses virtual eFuses', (t) => {

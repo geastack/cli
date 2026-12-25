@@ -10,15 +10,31 @@ import { loadPartitions, partitionByName, readFlashPlan } from './partitions.mjs
 // development build in what it leaves out (see prepareEsp32Build); this file
 // turns its output into one merged image that starts at flash offset 0, the
 // parts it was merged from, and a manifest that names and checksums them.
+//
+// `gea build --merged-image` writes the same files for the ordinary
+// development build, with none of the release constraints, and marks its
+// manifest `development: true`: it is for flashing a development board from
+// a web flasher or with `esptool write-flash 0x0`, never for handing out.
 
 export const RELEASE_MANIFEST_SCHEMA = 1
 
-// <project>/.gea/build/release/<board target>/<app id>/ unless --output names
-// another directory.
-export function releaseImageDir(ctx, selection, app, output = '') {
-  if (output === true) fail('--output needs a directory with --release-image, e.g. --output dist/firmware', ExitCode.usage)
+// An image is either a release (--release-image) or a development build
+// (--merged-image), and both merge an app's build.
+export function assertImageOptions({ releaseImage = false, mergedImage = false, app = null }) {
+  if (releaseImage && mergedImage) {
+    fail('--release-image and --merged-image both write a merged image: pick one (--release-image for a release, --merged-image for this development build).', ExitCode.usage)
+  }
+  if (releaseImage && !app) fail('--release-image builds an app: pass --app <id> or run inside the app folder.', ExitCode.usage)
+  if (mergedImage && !app) fail('--merged-image builds an app: pass --app <id> or run inside the app folder.', ExitCode.usage)
+}
+
+// <project>/.gea/build/release/<board target>/<app id>/ for a release,
+// <project>/.gea/build/merged/<board target>/<app id>/ for a development
+// image, unless --output names another directory.
+export function releaseImageDir(ctx, selection, app, output = '', { development = false } = {}) {
+  if (output === true) fail(`--output needs a directory with ${development ? '--merged-image' : '--release-image'}, e.g. --output dist/firmware`, ExitCode.usage)
   if (output) return path.resolve(ctx.cwd, String(output))
-  return path.join(ctx.buildRoot, 'release', selection.target, app.id)
+  return path.join(ctx.buildRoot, development ? 'merged' : 'release', selection.target, app.id)
 }
 
 // Virtual eFuses live in flash and protect nothing: an image built with them
@@ -82,14 +98,17 @@ function describe(file) {
 }
 
 // The fixed manifest: field order and names are a contract with whatever
-// flashes the image (a web flasher reads it before writing anything).
-export function releaseManifest({ app, board, chip, flash, image, parts }) {
+// flashes the image (a web flasher reads it before writing anything). A
+// development image adds `development: true` after `board`; a release
+// manifest has no `development` field.
+export function releaseManifest({ app, board, chip, flash, image, parts, development = false }) {
   return {
     schema: RELEASE_MANIFEST_SCHEMA,
     app: app.id,
     version: app.version,
     chip,
     board,
+    ...(development ? { development: true } : {}),
     flash: { mode: flash.mode, frequency: flash.frequency, size: flash.size },
     image: { file: image.file, offset: 0, size: image.size, sha256: image.sha256 },
     parts: parts.map((part) => ({ name: part.name, file: part.file, offset: part.offset, size: part.size, sha256: part.sha256 }))
@@ -124,8 +143,8 @@ function removePreviousRelease(dir) {
   rmSync(manifestFile)
 }
 
-export async function writeReleaseImage({ ctx, selection, app, binaryDir, output = '', runEsptool, dryRun = false, stdout = console.log }) {
-  const dir = releaseImageDir(ctx, selection, app, output)
+export async function writeReleaseImage({ ctx, selection, app, binaryDir, output = '', runEsptool, dryRun = false, stdout = console.log, development = false }) {
+  const dir = releaseImageDir(ctx, selection, app, output, { development })
   const { parts, chip, flash } = releaseParts(binaryDir, selection)
   const imageFile = `${app.id}-${app.version}.bin`
   const imagePath = path.join(dir, imageFile)
@@ -142,8 +161,8 @@ export async function writeReleaseImage({ ctx, selection, app, binaryDir, output
     copyFileSync(part.source, path.join(dir, file))
     return { ...part, file, ...describe(part.source) }
   })
-  const manifest = releaseManifest({ app, board: selection.target, chip, flash, image: { file: imageFile, ...describe(imagePath) }, parts: described })
+  const manifest = releaseManifest({ app, board: selection.target, chip, flash, image: { file: imageFile, ...describe(imagePath) }, parts: described, development })
   writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-  stdout(`Release image: ${path.relative(ctx.cwd, imagePath) || imagePath} (${manifest.image.size} bytes, write at 0x0)`)
+  stdout(`${development ? 'Development image' : 'Release image'}: ${path.relative(ctx.cwd, imagePath) || imagePath} (${manifest.image.size} bytes, write at 0x0)`)
   return { dir, manifest }
 }

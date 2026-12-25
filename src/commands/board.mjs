@@ -135,7 +135,12 @@ export async function buildCommand(ctx, parsed, rest, options) {
         await buildGeapp({ ctx, selection, app, env, homeId: option(parsed, 'home', 'home'), install: flag(parsed, 'install'), sdkFile, stdout: base.stdout, stderr: base.stderr })
         return 0
       }
-      await buildEsp32Firmware({ ctx, selection, app, env, bleOta: bleOtaRequested(parsed, app, env), dryRun: base.dryRun, verbose: flag(parsed, 'verbose'), stdout: base.stdout, stderr: base.stderr, configureOnly: flag(parsed, 'configure-only'), output: option(parsed, 'output', ''), releaseImage: flag(parsed, 'release-image') })
+      // gea flash --merged-image takes a file; gea build --merged-image takes
+      // none (--output names its directory), so a value here is a mistake.
+      if (typeof option(parsed, 'merged-image', false) === 'string') {
+        fail(`gea build --merged-image takes no value (got '${option(parsed, 'merged-image')}'): name the app with --app <id> and the image directory with --output <dir>.`, ExitCode.usage)
+      }
+      await buildEsp32Firmware({ ctx, selection, app, env, bleOta: bleOtaRequested(parsed, app, env), dryRun: base.dryRun, verbose: flag(parsed, 'verbose'), stdout: base.stdout, stderr: base.stderr, configureOnly: flag(parsed, 'configure-only'), output: option(parsed, 'output', ''), releaseImage: flag(parsed, 'release-image'), mergedImage: flag(parsed, 'merged-image') })
       return 0
     }
     case 'rp2350-pico':

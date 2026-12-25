@@ -110,6 +110,26 @@ stored Wi-Fi network), so the board starts unset. Partitions past the end of
 the app, such as a `storage` partition that holds `localStorage`, keep what
 they held.
 
+`--merged-image` (ESP32) writes the same files for the ordinary development
+build, to flash a development board from a web flasher or with
+`esptool write-flash 0x0 <image>`, for example one that uses virtual eFuses
+or other development-only settings:
+
+```sh
+gea build --board amoled --merged-image                  # -> .gea/build/merged/<board target>/<app id>/
+gea build --board amoled --merged-image --output dist/dev-firmware
+```
+
+It is the development build, in its usual build directory, with none of the
+release constraints above: the `.env` Wi-Fi network, the app's console
+profile, no production lockdown, and virtual eFuses when the app uses them.
+`manifest.json` has the same schema, fields, order and file names, plus
+`"development": true` after `board`; a release manifest has no `development`
+field. The files the previous manifest names are removed first, as for a
+release. Never hand a development image out as a release. Like
+`--release-image` it needs an app, and the two cannot be combined.
+`gea flash --merged-image <file>` writes such an image over USB.
+
 ### `gea setup`
 
 Runs one-time target initialization for a board or built-in target.

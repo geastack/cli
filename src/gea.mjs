@@ -346,6 +346,7 @@ ${heading('Build and deploy (device commands take --board <alias>, see gea board
   gea config --board <alias> [--app <id>]        effective build settings and their origins (JSON)
   gea build --board <alias> [--app <id>]         build firmware (ESP-IDF / Pico SDK / geaos)  [--verbose] [--output file.bin]
       --release-image [--output dir]             ESP32 release: one image to write at 0x0, its parts and manifest.json
+      --merged-image [--output dir]              the same from the development build; never hand it out
   gea flash --board <alias> [--app <id>]         build + flash over USB   [--monitor] [--manual-boot] [--no-reset] [--flash-baud N]
       --slot ota_N [--image file]                stage an app image into an OTA slot only
       --slot-image ota_N=file ...                provision several prebuilt images

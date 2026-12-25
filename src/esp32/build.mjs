@@ -22,7 +22,7 @@ import { writePartitionTable } from './partitions-from-manifest.mjs'
 import { listAppSources } from './source-set.mjs'
 import { writeFlashPlan } from './partitions.mjs'
 import { generateWifiConfig } from './wifi-config.mjs'
-import { assertReleaseSdkconfig, writeReleaseImage } from './release-image.mjs'
+import { assertImageOptions, assertReleaseSdkconfig, writeReleaseImage } from './release-image.mjs'
 import { hint, warn } from '../report.mjs'
 import { dependencyGeatscPlugins } from '../geatsc-plugins.mjs'
 import { onPath } from '../toolchain.mjs'
@@ -663,11 +663,13 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
 
 // Resolves every input of an ESP32 build without running it: build dir,
 // sdkconfig, generated headers, cache arguments and the child environment.
+// mergedImage changes nothing here: a development image is the development
+// build, merged afterwards. It is only checked against releaseImage.
 /**
- * @param {{ ctx: object, selection: object, app?: object | null, env?: Record<string, string | undefined>, log?: (message?: string) => void, bleOta?: boolean, dryRun?: boolean, releaseImage?: boolean }} input
+ * @param {{ ctx: object, selection: object, app?: object | null, env?: Record<string, string | undefined>, log?: (message?: string) => void, bleOta?: boolean, dryRun?: boolean, releaseImage?: boolean, mergedImage?: boolean }} input
  */
-export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env || process.env, log = () => {}, bleOta = false, dryRun = false, releaseImage = false }) {
-  if (releaseImage && !app) fail('--release-image builds an app: pass --app <id> or run inside the app folder.', ExitCode.usage)
+export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env || process.env, log = () => {}, bleOta = false, dryRun = false, releaseImage = false, mergedImage = false }) {
+  assertImageOptions({ releaseImage, mergedImage, app })
   if (!selection.targetDir || !existsSync(path.join(selection.targetDir, 'CMakeLists.txt'))) {
     fail(`ESP32 target '${selection.target}' has no project directory (${selection.targetDir || 'unset'}). Is @geastack/targets installed?`, ExitCode.missingDependency)
   }
@@ -1277,13 +1279,13 @@ export function acquireHeavyBuildLock({ ctx, env, label, stderr }) {
   }
 }
 
-export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx.env || process.env, bleOta = false, dryRun = false, verbose = false, stdout = console.log, stderr = console.error, configureOnly = false, output = '', releaseImage = false }) {
+export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx.env || process.env, bleOta = false, dryRun = false, verbose = false, stdout = console.log, stderr = console.error, configureOnly = false, output = '', releaseImage = false, mergedImage = false }) {
   // On a terminal the toolchain, target and capability lines fold into one
   // dim line; the spinner labels name each phase.
   const quiet = quietSteps(env, verbose)
   const detail = quiet ? () => {} : stdout
   const idf = requireEspIdf(env, detail, selection)
-  const prepared = prepareEsp32Build({ ctx, selection, app, env: idf.env, log: detail, bleOta, dryRun, releaseImage })
+  const prepared = prepareEsp32Build({ ctx, selection, app, env: idf.env, log: detail, bleOta, dryRun, releaseImage, mergedImage })
   prepared.targetDir = selection.targetDir
   if (quiet) hint(stdout, buildSummaryLine(idf, selection, prepared.capabilities))
 
@@ -1344,11 +1346,12 @@ export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx
   }
 
   if (!dryRun && prepared.overclock) verifyClocks(readFileSync(prepared.sdkconfigFile, 'utf8'), prepared.overclock)
-  // With --release-image, --output names the release directory instead.
-  publishEsp32Output({ ctx, app, images: prepared.images, output: releaseImage ? '' : output, dryRun, stdout })
-  if (releaseImage) {
+  // With --release-image or --merged-image, --output names the image
+  // directory instead.
+  publishEsp32Output({ ctx, app, images: prepared.images, output: releaseImage || mergedImage ? '' : output, dryRun, stdout })
+  if (releaseImage || mergedImage) {
     const binaryDir = prepared.binaryDir || prepared.buildDir
-    prepared.release = await writeReleaseImage({
+    const written = await writeReleaseImage({
       ctx,
       selection,
       app,
@@ -1356,8 +1359,11 @@ export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx
       output,
       dryRun,
       stdout,
-      runEsptool: (args) => runInTarget(idf.python, ['-m', 'esptool', ...args], { cwd: binaryDir, env: buildEnv, dryRun, verbose, label: 'Merging the release image', logFile: path.join(prepared.buildDir, 'gea-build.log'), stdout, stderr })
+      development: mergedImage,
+      runEsptool: (args) => runInTarget(idf.python, ['-m', 'esptool', ...args], { cwd: binaryDir, env: buildEnv, dryRun, verbose, label: mergedImage ? 'Merging the development image' : 'Merging the release image', logFile: path.join(prepared.buildDir, 'gea-build.log'), stdout, stderr })
     })
+    if (releaseImage) prepared.release = written
+    else prepared.mergedImage = written
   }
   return prepared
 }
