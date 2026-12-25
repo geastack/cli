@@ -342,6 +342,13 @@ same thing for any native target.
   app's value is what gets written -- the S3 instruction-cache size, the main
   and IPC task stacks, and the PSRAM malloc placement, all of which decide how
   much internal SRAM is left for an app's own DMA buffers and real-time arenas.
+  The CLI also turns on `CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS` for every
+  ESP32 build, whatever the board's defaults say: fetch and streamed uploads
+  then resume a TLS session with a host they already reached (no key exchange
+  or signature checks, one round trip less). The session is kept in RAM only
+  and offered only to the host and port it came from. An app turns it off with
+  `CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS=n` in its own defaults; a
+  `# ... is not set` line is not read.
 - `prebuild` — a command run before the build, for generating the files the
   fields above refer to.
 - `output` — where to copy the finished application image after every

@@ -525,6 +525,12 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
     }
   }
 
+  // TLS session tickets (RFC 5077) let fetch and streamed uploads resume a
+  // session with a host they already connected to. That saves a round trip, the
+  // key exchange and the signature checks, about a second of CPU per ECDSA
+  // handshake. An app turns it off with `=n` in its own defaults.
+  board('CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS', 'y')
+
   // C++ exceptions are a requirement of the compiler backend, not a board
   // preference, which is why this is `set` rather than `board`. geatsc emits
   // real `throw`/`catch` for a program's own throw sites

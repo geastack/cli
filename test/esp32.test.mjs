@@ -493,6 +493,13 @@ test('the sdkconfig policy sets development logging, stacks and the S3 instructi
   assert.match(boardCache, /^CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y$/m)
 })
 
+test('https resumes TLS sessions with session tickets unless the app turns them off', (t) => {
+  const key = 'CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS'
+  assert.match(policy(t, {}), new RegExp(`^${key}=y$`, 'm'))
+  assert.match(policy(t, { appDefaults: `${key}=n\n`, existing: `${key}=y\n` }), new RegExp(`^${key}=n$`, 'm'), "the app's own choice stands")
+  assert.match(policy(t, { defaults: `# ${key} is not set\n` }), new RegExp(`^${key}=y$`, 'm'), 'a board line is overruled')
+})
+
 test("an app's own defaults outrank the board's internal-memory policy", (t) => {
   // The generated sdkconfig outranks every defaults file, so a value the policy
   // writes is not a tie-break -- it is the last word, and without this an app
