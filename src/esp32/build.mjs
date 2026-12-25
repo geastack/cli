@@ -945,6 +945,9 @@ function preparePartitions(app, config, buildDir, targetId) {
     const partitionPayloads = partitions.payloads
     const appNative = {
       GEA_EMBEDDED_APP_DEFINES: appDefinesWithHost,
+      // What System.firmwareVersion() returns. The target's CMake sets it on one
+      // framework file only, so a new version does not rebuild everything.
+      GEA_EMBEDDED_APP_VERSION: firmwareVersionOf(app),
       GEA_EMBEDDED_APP_LDFRAGMENTS: appCmakeLdFragments(app),
       GEA_EMBEDDED_APP_COMPONENT_DIRS: [...appTargetPaths(app, 'esp32', 'componentDirs'), dependencyDirectory].filter(Boolean).join(';'),
       // Component names the app's own native sources include headers from or
@@ -1016,6 +1019,16 @@ function preparePartitions(app, config, buildDir, targetId) {
   const defaultsArg = [defaultsFile, boardSdkconfigFile, appSdkconfigFile].filter(Boolean).join(';')
   const sourceSet = app ? listAppSources(app.root) : []
   return { targetDir: selection.targetDir, overclock: clocks, buildDir, binaryDir, sdkconfigFile, defaultsFile, appSdkconfigFile, defaultsArg, idfArgs, childEnv, capabilities, sourceSet, images: buildImages(buildDir) }
+}
+
+// The app's package.json version, as the firmware reports it. It becomes a C
+// string literal, so only the characters of a semver are allowed.
+export function firmwareVersionOf(app) {
+  const version = String(app?.version || '')
+  if (!/^[0-9A-Za-z.+-]{1,31}$/.test(version)) {
+    throw new Error(`package.json version "${version}" cannot be a firmware version: use at most 31 letters, digits, '.', '+' or '-'`)
+  }
+  return version
 }
 
 // Home's program ABI: what every program shares with Home beyond what its

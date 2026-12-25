@@ -55,6 +55,10 @@ gea build --app notes-native --target macos
 gea build --app css-3d-cube --target android
 ```
 
+An ESP32 build passes package.json's `version` to the firmware, which reports
+it through `System.firmwareVersion()`. The version may hold at most 31 letters,
+digits, `.`, `+` or `-`; the build stops on any other.
+
 ### `gea setup`
 
 Runs one-time target initialization for a board or built-in target.

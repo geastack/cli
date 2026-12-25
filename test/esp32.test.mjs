@@ -5,7 +5,7 @@ import test from 'node:test'
 
 import { parseArgs } from '../src/args.mjs'
 import { createContext } from '../src/context.mjs'
-import { applySdkconfigPolicy, cmakeValue, ensureConfigured, esp32BinaryDir, esp32BuildDir, linkEsp32BinaryDir, prepareEsp32Build, publishEsp32Output, requireEspIdf } from '../src/esp32/build.mjs'
+import { applySdkconfigPolicy, cmakeValue, ensureConfigured, esp32BinaryDir, esp32BuildDir, firmwareVersionOf, linkEsp32BinaryDir, prepareEsp32Build, publishEsp32Output, requireEspIdf } from '../src/esp32/build.mjs'
 import { manifestRequestsBleOta, parseAnalysis, resolveAppCapabilities } from '../src/esp32/capabilities.mjs'
 import { activateEspIdf, esptoolCommand, findEspIdf, findIdfPythonEnv } from '../src/esp32/idf-env.mjs'
 import { DEFAULT_ESP_IDF_VERSION, espIdfVersionForTarget, idfVersionMeetsTarget, idfVersionSatisfiesTarget, resolveEspIdfVersion } from '../src/esp32/idf-version.mjs'
@@ -784,4 +784,10 @@ test('a composed board drops the esp32-p4 base\'s own console and camera sensor'
   assert.match(text, /^# CONFIG_CAMERA_OV5647 is not set$/m)
   assert.match(text, /^CONFIG_CAMERA_SC2336=y$/m)
   assert.match(text, /^CONFIG_CAMERA_SC2336_MIPI_RAW8_1024x600_30FPS=y$/m)
+})
+
+test('the firmware version is the package version, held to what a C string can carry safely', () => {
+  assert.equal(firmwareVersionOf({ version: '1.2.3-beta.1+build.5' }), '1.2.3-beta.1+build.5')
+  assert.throws(() => firmwareVersionOf({ version: '1.0" injected' }), /cannot be a firmware version/)
+  assert.throws(() => firmwareVersionOf({ version: 'x'.repeat(32) }), /cannot be a firmware version/)
 })
