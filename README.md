@@ -95,6 +95,7 @@ flowchart TD
   writeCustomAlias --> idfCheck
   idfCheck --> initialize["Initialize board target for an app"]
   initialize --> ready["Ready: npx gea flash --board alias --monitor"]
+  idfCheck -->|"No app to initialize for"| notReady["Board saved, but not ready to flash yet"]
   npmInstall --> done
   idfOnly --> done
   directIdf --> done
