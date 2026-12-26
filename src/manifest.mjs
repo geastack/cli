@@ -1,3 +1,4 @@
+import { targetSetting } from './manifest-targets.mjs'
 import { resolveNativeResources } from './native-resources.mjs'
 import { resolveNativeLink } from './native-link.mjs'
 import path from 'node:path'
@@ -329,16 +330,10 @@ function packageId(packageName) {
   return last.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'app'
 }
 
-function normalizeTargets(raw) {
-  if (Array.isArray(raw)) return Object.fromEntries(raw.map((name) => [String(name), true]))
+export function normalizeTargets(raw) {
   if (!raw || typeof raw !== 'object') return {}
-  const out = {}
-  for (const [name, value] of Object.entries(raw)) {
-    if (!name) continue
-    if (value && typeof value === 'object') out[name] = value.enabled !== false
-    else out[name] = value === true
-  }
-  return out
+  const names = Array.isArray(raw) ? raw : Object.keys(raw)
+  return Object.fromEntries(names.filter(Boolean).map((name) => [name, Boolean(targetSetting(raw, name))]))
 }
 
 function normalizeIcons(raw) {

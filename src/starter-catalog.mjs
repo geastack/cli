@@ -1,3 +1,4 @@
+import { normalizeTargets } from './manifest.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -127,15 +128,13 @@ export function fetchGithubExample(example, targetDir, options = {}) {
 }
 
 function targetSummary(targets = {}) {
-  const enabled = Object.entries(targets)
-    .filter(([, value]) => value === true)
-    .map(([key]) => key)
-  return enabled.length > 0 ? `Targets: ${enabled.join(', ')}` : 'Working Gea example'
+  const enabled = targetBadge(targets)
+  return enabled ? `Targets: ${enabled}` : 'Working Gea example'
 }
 
 function targetBadge(targets = {}) {
-  return Object.entries(targets)
-    .filter(([, value]) => value === true)
+  return Object.entries(normalizeTargets(targets))
+    .filter(([, enabled]) => enabled)
     .map(([key]) => key)
     .join(', ')
 }

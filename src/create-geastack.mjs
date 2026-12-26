@@ -1,3 +1,4 @@
+import { targetSetting } from './manifest-targets.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -347,15 +348,7 @@ function targetManifestFromObject(targets = {}) {
 
   const names = Object.keys(targetManifest([]))
 
-  return Object.fromEntries(names.map((name) => [name, readTargetSetting(targets[name])]))
-}
-
-// A target is on when it is `true` or an object of build settings without
-// `enabled: false`. The object is kept, because the board build reads it.
-function readTargetSetting(setting) {
-  if (setting && typeof setting === 'object') return setting.enabled !== false && setting
-
-  return setting === true
+  return Object.fromEntries(names.map((name) => [name, targetSetting(targets, name)]))
 }
 
 function packageJson({ appId, displayName, targets, entry, coreDependency, cliDependency, sourcePackage = {}, sourceManifest = {} }) {
