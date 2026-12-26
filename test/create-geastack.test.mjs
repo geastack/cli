@@ -308,6 +308,43 @@ test('a copied example brings the shared fonts it references', async (t) => {
   assert.equal(fs.existsSync(path.join(targetDir, 'assets/fonts/BebasNeue-Regular.ttf')), true)
 })
 
+test('a copied example keeps the build settings of its targets', async (t) => {
+  const fixture = createFixture(t)
+  const targetDir = path.join(fixture.root, 'balls')
+  const examplesRepo = path.join(fixture.root, 'examples')
+  const esp32 = { build: { compiler: { numberPrecision: 'float32' } } }
+  const rp2350 = { boards: { 'rp2350-tufty-2350': { cssDevicePixelRatio: 1 } } }
+  const exampleDir = path.join(examplesRepo, 'apps/bouncing-balls-jsx')
+  const out = []
+  fs.mkdirSync(exampleDir, { recursive: true })
+  fs.writeFileSync(path.join(exampleDir, 'package.json'), JSON.stringify({
+    gea: { id: 'bouncing-balls-jsx', entry: 'index.tsx', targets: { web: true, esp32, rp2350, android: { enabled: false } } }
+  }))
+
+  await runCreateGeastack([
+    'balls',
+    '--dir', targetDir,
+    '--example', 'bouncing-balls-jsx',
+    '--examples-repo', examplesRepo
+  ], { cwd: fixture.root, stdout: (line) => out.push(line) })
+
+  const packageJson = readJson(path.join(targetDir, 'package.json'))
+  assert.deepEqual(packageJson.gea.targets, {
+    web: true,
+    esp32,
+    rp2350,
+    geaos: false,
+    macos: false,
+    ios: false,
+    tvos: false,
+    watchos: false,
+    android: false,
+    windows: false
+  })
+  assert.equal(packageJson.dependencies['@geastack/targets'], expectedTargetsDependency)
+  assert.match(out.join('\n'), /npx gea setup/)
+})
+
 test('create-geastack requires an example id for non-interactive example starters', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gea-create-'))
 
