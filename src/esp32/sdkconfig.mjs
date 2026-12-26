@@ -8,7 +8,7 @@ import path from 'node:path'
 // stale target-root sdkconfig old builds left behind. The file starts empty:
 // a partial sdkconfig is valid Kconfig input and IDF fills everything else
 // from sdkconfig.defaults on the first configure.
-export function prepareBuildLocalSdkconfig(targetDir, buildDir, appDefaultsFile = '', clockSignature = '', targetDefinition = '') {
+export function prepareBuildLocalSdkconfig(targetDir, buildDir, appDefaultsFile = '', clockSignature = '', targetDefinition = '', boardDefaultsFile = '') {
   const normalized = path.normalize(buildDir)
   if (!buildDir || normalized === '..' || normalized.startsWith(`..${path.sep}`) || normalized.split(path.sep).includes('..')) {
     throw new Error(`Invalid ESP32 build directory: ${buildDir}`)
@@ -29,6 +29,8 @@ export function prepareBuildLocalSdkconfig(targetDir, buildDir, appDefaultsFile 
     // A board can stop requesting an option (for example PSRAM XIP).
     // IDF would otherwise retain its previous answer in the app build.
     .update(targetDefinition ? readFileSync(targetDefinition) : Buffer.alloc(0))
+    // The board's own defaults, read after the base's (its extension folder).
+    .update(boardDefaultsFile ? readFileSync(boardDefaultsFile) : Buffer.alloc(0))
     .update(clockSignature)
     .update('\0')
     .update(appDefaultsFile && existsSync(appDefaultsFile) ? readFileSync(appDefaultsFile) : Buffer.alloc(0))
@@ -87,6 +89,19 @@ export function withSdkconfigUnset(text, key) {
   return `${out.join('\n')}\n`
 }
 
+// `over` read after `base`, as ESP-IDF reads a SDKCONFIG_DEFAULTS list: each
+// option `over` sets or unsets replaces the line `base` has for it.
+export function layerSdkconfigDefaults(base, over) {
+  let text = base
+  for (const line of splitLines(over)) {
+    const set = /^(CONFIG_\w+)=(.*)$/.exec(line)
+    const unset = /^# (CONFIG_\w+) is not set$/.exec(line)
+    if (set) text = withSdkconfigValue(text, set[1], set[2])
+    else if (unset) text = withSdkconfigUnset(text, unset[1])
+  }
+  return text
+}
+
 function matchSdkconfigValue(text, key) {
   return text.match(new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}=(.*)$`, 'm'))?.[1] ?? ''
 }
@@ -95,12 +110,16 @@ export class Sdkconfig {
   // `appDefaultsFile` is gea.targets.esp32.sdkconfig -- the app's own defaults,
   // layered over the board's. It is kept separate from the board text because
   // the policy has to be able to ask which of the two asked for a setting.
-  constructor(file, defaultsFile, appDefaultsFile = '') {
+  // `boardDefaultsFile` is a composed board's own defaults (its extension
+  // folder), read after the base's: where both name an option, the board's
+  // line is the one that stands.
+  constructor(file, defaultsFile, appDefaultsFile = '', boardDefaultsFile = '') {
     this.file = file
     this.defaultsFile = defaultsFile
     this.appDefaultsFile = appDefaultsFile
     this.text = existsSync(file) ? readFileSync(file, 'utf8') : ''
     this.defaults = existsSync(defaultsFile) ? readFileSync(defaultsFile, 'utf8') : ''
+    if (boardDefaultsFile && existsSync(boardDefaultsFile)) this.defaults = layerSdkconfigDefaults(this.defaults, readFileSync(boardDefaultsFile, 'utf8'))
     this.appDefaults = appDefaultsFile && existsSync(appDefaultsFile) ? readFileSync(appDefaultsFile, 'utf8') : ''
   }
 

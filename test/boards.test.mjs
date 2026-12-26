@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { loadChipCatalogFromDir, normalizeCustomTarget, renderQspiPanelHeader, renderBoardHeader, renderTargetCmake, writeCustomTarget } from '../src/boards/custom-target.mjs'
+import { customTargetExtension, loadChipCatalogFromDir, normalizeCustomTarget, renderQspiPanelHeader, renderBoardHeader, renderTargetCmake, writeCustomTarget } from '../src/boards/custom-target.mjs'
 import { resolveBoardSelection } from '../src/boards/resolve.mjs'
 import { resolvePicotoolSelection, resolveUsbSerialPort } from '../src/boards/usb.mjs'
 import { createFixture } from './helpers/fixture.mjs'
@@ -571,6 +572,60 @@ test('the VIEWE DesKnob composes on the esp32-s31 base: QSPI panel, codec on its
   assert.match(header, /#define GEA_BOARD_HAS_USB_DEVICE 1/)
   assert.match(renderBoardHeader(compose((d) => { delete d.usb })), /#define GEA_BOARD_HAS_USB_DEVICE 0/)
   assert.throws(() => compose((d) => { d.usb.device = 'full-speed' }), /usb\.device/)
+})
+
+test('the ESP-Mosaico composes on the esp32-s31 base and brings its own code as an extension', (t) => {
+  const repo = path.resolve(import.meta.dirname, '../..')
+  const catalog = loadChipCatalogFromDir(path.join(repo, 'core/packages/chips'))
+  const definitionPath = path.join(repo, 'targets/targets/esp32-s31/espressif/mosaico.json')
+  const read = () => JSON.parse(readFileSync(definitionPath, 'utf8'))
+  const compose = (change = () => {}) => {
+    const definition = read()
+    change(definition)
+    return normalizeCustomTarget(definition, catalog)
+  }
+  const extension = path.join(path.dirname(definitionPath), 'mosaico')
+  assert.equal(customTargetExtension(definitionPath, read()), extension)
+  assert.equal(customTargetExtension(definitionPath, { ...read(), extension: undefined }), '')
+  assert.throws(() => customTargetExtension(definitionPath, { extension: 'no-such-folder' }), /extension folder was not found/)
+  assert.throws(() => compose((d) => { d.extension = '../other-board' }), /extension must name a folder beside the definition/)
+
+  const cmake = renderTargetCmake(compose(), '/out', new Set(), extension)
+  assert.ok(cmake.includes(`set(GEA_CUSTOM_TARGET_EXTENSION_DIR "${extension}")`))
+  assert.match(cmake, /set\(GEA_CUSTOM_QSPI_PCLK_HZ 80000000\)/)
+  assert.match(cmake, /set\(GEA_CUSTOM_TARGET_CSS_DEVICE_PIXEL_RATIO "1\.5"\)/)
+  for (const define of [
+    'GEA_BOARD_TOUCH_CST9220=1',
+    'GEA_BOARD_BMI270_I2C_ADDRESS=105',
+    'GEA_BOARD_ES8311_I2C_ADDRESS=25',
+    'GEA_EMBEDDED_DISPLAY_CORNER_RADIUS=77'
+  ]) assert.ok(cmake.includes(define), define)
+  for (const source of ['displays/co5300.cpp', 'touch/cst9217.cpp', 'imu/bmi270.cpp', 'audio/es8311.cpp', 'power_absent.cpp']) {
+    assert.ok(cmake.includes(source), source)
+  }
+  // A definition with no extension names none, and its board.h stands alone.
+  assert.match(renderTargetCmake(compose(), '/out'), /set\(GEA_CUSTOM_TARGET_EXTENSION_DIR ""\)/)
+  assert.doesNotMatch(renderBoardHeader(compose()), /board_extension\.h/)
+  assert.throws(() => compose((d) => { d.chips.touch.variant = 'cst816' }), /variant 'cst816' is not known/)
+  assert.throws(() => compose((d) => { d.chips.display.devicePixelRatio = 9 }), /devicePixelRatio/)
+  assert.throws(() => compose((d) => { d.chips.imu.address = 200 }), /chips\.imu\.address/)
+
+  const outDir = mkdtempSync(path.join(os.tmpdir(), 'gea-mosaico-target-'))
+  t.after(() => rmSync(outDir, { recursive: true, force: true }))
+  const written = writeCustomTarget({ definitionPath, outDir, catalog })
+  assert.equal(written.extensionDir, extension)
+  const header = readFileSync(written.headerPath, 'utf8')
+  assert.match(header, /I2cBusConfig i2c\{ \.sda = GPIO_NUM_56, \.scl = GPIO_NUM_3 \}/)
+  assert.match(header, /LauncherButtonConfig launcherButton\{ \.pin = GPIO_NUM_7, \.activeLevel = 0 \}/)
+  assert.match(header, /\}  \/\/ namespace gea::platform::board\n[\s\S]*#include "board_extension\.h"/)
+
+  // The registry entry builds the base project with this definition, and keeps
+  // how the board is flashed.
+  const registry = JSON.parse(readFileSync(path.join(repo, 'targets/targets.json'), 'utf8'))['esp32-s31-espressif-mosaico']
+  assert.equal(registry.targetPath, 'targets/esp32-s31/base')
+  assert.equal(registry.definition, 'targets/esp32-s31/espressif/mosaico.json')
+  assert.equal(registry.manualBoot, true)
+  assert.equal(registry.usbAppUpdate, 'geadev-ota')
 })
 
 test('a composed target shipped by @geastack/targets needs no per-project definition', () => {

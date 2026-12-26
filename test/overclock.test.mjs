@@ -150,7 +150,9 @@ test('every shipping board resolves its stock and documented clock combinations'
   }
 })
 
-test('a 320 MHz board reports its own clock and builds on the ESP-IDF 360 MHz setting', { skip: !catalogRoot }, t => {
+test('a 320 MHz board reports its own clock and builds on the ESP-IDF 360 MHz setting', {
+  skip: !catalogRoot && 'Set GEA_TEST_TARGETS_ROOT to run the full catalog check'
+}, t => {
   const id = 'esp32-p4-viewe-uep4s070h1024v600c-wba'
   const entry = JSON.parse(readFileSync(path.join(catalogRoot, 'targets.json'), 'utf8'))[id]
   const fixture = createFixture(t)
@@ -173,7 +175,9 @@ test('a 320 MHz board reports its own clock and builds on the ESP-IDF 360 MHz se
   verifyClocks(sdkconfig + '\nCONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=360\nCONFIG_SPIRAM_SPEED=200\n', prepared.overclock)
 })
 
-test('RP2350 board aliases, explicit app overrides and reserved defines', { skip: !catalogRoot }, () => {
+test('RP2350 board aliases, explicit app overrides and reserved defines', {
+  skip: !catalogRoot && 'Set GEA_TEST_TARGETS_ROOT to run the full catalog check'
+}, () => {
   const id = 'rp2350-tufty-2350'
   function run(boardName, overclock, defines) {
     const rp2350 = { boards: { [id]: { overclock } } }

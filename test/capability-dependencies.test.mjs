@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 import { capabilitiesFromAnalysis, withBoardPeripherals } from '../src/esp32/capabilities.mjs'
-import { selectDependencies } from '../src/esp32/dependencies.mjs'
+import { prepareCapabilityDependencies, selectDependencies } from '../src/esp32/dependencies.mjs'
+import { Sdkconfig, layerSdkconfigDefaults } from '../src/esp32/sdkconfig.mjs'
 import { renderBuildCmake, resolveBuildConfig } from '../src/build-config.mjs'
 
 test('camera and AEC are inferred independently of ordinary audio playback', () => {
@@ -122,4 +126,45 @@ test('native RadioLib consumers retain the board driver without a TypeScript imp
   const app = { manifest: { targets: { esp32: { componentRequires: ['RadioLib'] } } } }
   const config = resolveBuildConfig({ app, platform: 'esp32', capabilities: { bindings: [] } })
   assert.equal(config.capabilities.lora, true)
+})
+
+test("a composed board's own SDK components and defaults are read after the base's", (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'gea-board-extension-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const target = path.join(root, 'base')
+  const build = path.join(root, 'build')
+  mkdirSync(path.join(target, 'main'), { recursive: true })
+  writeFileSync(path.join(target, 'main', 'gea-dependencies.json'), JSON.stringify({
+    'espressif/esp_codec_dev': { when: ['audio'], dependency: { version: '==1.6.2' } },
+    'espressif/esp_tinyusb': { when: ['usb_drive'], dependency: { version: '==2.3.0' } },
+    'espressif/esp_lcd_touch_cst9220': { when: ['chip:cst9220'], dependency: { version: '==0.1.1' } }
+  }))
+  const board = path.join(root, 'board.json')
+  writeFileSync(board, JSON.stringify({
+    'espressif/esp_tinyusb': { when: ['always'], dependency: { version: '==2.3.0' } },
+    'espressif/bq27220': { when: ['always'], dependency: { version: '==0.1.3' } }
+  }))
+  const solved = (capabilities, catalog = '') => Object.keys(JSON.parse(readFileSync(
+    path.join(prepareCapabilityDependencies(target, build, capabilities, catalog), 'idf_component.yml'), 'utf8')).dependencies).sort()
+  assert.deepEqual(solved({}), [])
+  assert.deepEqual(solved({ audio: true, 'chip:cst9220': true }), ['espressif/esp_codec_dev', 'espressif/esp_lcd_touch_cst9220'])
+  assert.deepEqual(solved({}, board), ['espressif/bq27220', 'espressif/esp_tinyusb'])
+  assert.deepEqual(solved({ audio: true }, board), ['espressif/bq27220', 'espressif/esp_codec_dev', 'espressif/esp_tinyusb'])
+
+  const base = 'CONFIG_A=y\nCONFIG_XIP=y\n# CONFIG_IRAM is not set\nCONFIG_KEPT=1\n'
+  const layered = layerSdkconfigDefaults(base, '# a comment\n# CONFIG_XIP is not set\nCONFIG_IRAM=y\nCONFIG_NEW=2\n')
+  assert.match(layered, /^# CONFIG_XIP is not set$/m)
+  assert.match(layered, /^CONFIG_IRAM=y$/m)
+  assert.match(layered, /^CONFIG_NEW=2$/m)
+  assert.match(layered, /^CONFIG_A=y$/m)
+  assert.match(layered, /^CONFIG_KEPT=1$/m)
+  assert.doesNotMatch(layered, /^CONFIG_XIP=y$/m)
+  assert.doesNotMatch(layered, /^# CONFIG_IRAM is not set$/m)
+
+  const defaults = path.join(root, 'sdkconfig.defaults')
+  const boardDefaults = path.join(root, 'board.defaults')
+  writeFileSync(defaults, base)
+  writeFileSync(boardDefaults, '# CONFIG_XIP is not set\n')
+  assert.match(new Sdkconfig(path.join(root, 'sdkconfig'), defaults, '', boardDefaults).defaults, /^# CONFIG_XIP is not set$/m)
+  assert.match(new Sdkconfig(path.join(root, 'sdkconfig'), defaults).defaults, /^CONFIG_XIP=y$/m)
 })

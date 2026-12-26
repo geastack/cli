@@ -483,6 +483,22 @@ export function normalizeCustomTarget(raw, catalog) {
   if (usb && !s31) throw new Error('usb.device is only supported by the esp32-s31 base.')
   const usbConfig = usb ? { device: exact(usb.device, 'high-speed', 'usb.device') } : null
 
+  // A board's own code beside its definition: a folder, named relative to the
+  // definition, that the base builds with the board (see customTargetExtension).
+  const extension = absent(definition.extension) ? '' : text(definition.extension, 'extension')
+  if (extension && (path.isAbsolute(extension) || extension.split(/[\\/]/).includes('..'))) {
+    throw new Error(`extension must name a folder beside the definition, not '${extension}'.`)
+  }
+  // A CST9220 answers to the CST9217 binding but speaks another protocol.
+  const touchVariant = touch && !absent(touch.variant) ? text(touch.variant, 'chips.touch.variant').toLowerCase() : ''
+  if (touchVariant && !(touch.driver === 'cst9217' && touchVariant === 'cst9220')) {
+    throw new Error(`chips.touch.variant '${touchVariant}' is not known; the cst9217 binding takes 'cst9220'.`)
+  }
+  const i2cAddress = (chip, label) => (chip && !absent(chip.address) ? integer(chip.address, `${label}.address`, { min: 8, max: 119 }) : 0)
+  const imuAddress = i2cAddress(imu, 'chips.imu')
+  if (imuAddress && imu.driver !== 'bmi270') throw new Error('chips.imu.address requires the bmi270 binding.')
+  const audioAddress = audioHasCodec ? i2cAddress(audio, 'chips.audio') : 0
+
   const microSD4Bit = microSD !== null && String(microSD.interface).toLowerCase() === 'sdmmc-4bit'
   if (microSD4Bit && !s31) throw new Error("storage.microSD.interface 'sdmmc-4bit' is only supported by the esp32-s31 base.")
 
@@ -497,6 +513,7 @@ export function normalizeCustomTarget(raw, catalog) {
     chipRevision,
     cpuFreq,
     partitions,
+    extension,
     // Peripherals a board multiplexes onto the same GPIOs with a hardware
     // switch (a DIP switch or analog mux the firmware does not drive): only
     // one of each listed group is connected at a time, so their pins may
@@ -629,6 +646,13 @@ export function normalizeCustomTarget(raw, catalog) {
         width: integer(display.width, 'chips.display.width', { min: 1, max: 4096 }),
         height: integer(display.height, 'chips.display.height', { min: 1, max: 4096 }),
         corners: corners(display.corners, 'chips.display.corners'),
+        // CSS pixels to panel pixels, for a panel dense enough that 1:1 text is
+        // too small to read. An app's own setting outranks it.
+        devicePixelRatio: absent(display.devicePixelRatio) ? null : (() => {
+          const ratio = Number(display.devicePixelRatio)
+          if (!(ratio >= 1 && ratio <= 4)) throw new Error('chips.display.devicePixelRatio must be a number from 1 through 4.')
+          return ratio
+        })(),
         spiHost,
         rotation: displayRotation,
         // The panel leaves its tearing-effect line floating between pulses.
@@ -653,6 +677,7 @@ export function normalizeCustomTarget(raw, catalog) {
         driver: touch.driver,
         ...(absent(touch.i2cHz) ? {} : { i2cHz: integer(touch.i2cHz, 'chips.touch.i2cHz', { min: 10000, max: 400000 }) }),
         interface: exact(touch.interface, 'i2c', 'chips.touch.interface'),
+        variant: touchVariant,
         nativeSources: touch.nativeSources,
         bindingSources: touch.bindingSources,
         requires: touch.requires,
@@ -698,6 +723,7 @@ export function normalizeCustomTarget(raw, catalog) {
       imu: imu === null ? null : {
         driver: imu.driver,
         interface: exact(imu.interface, 'i2c', 'chips.imu.interface'),
+        address: imuAddress,
         nativeSources: imu.nativeSources,
         bindingSources: imu.bindingSources,
         requires: imu.requires
@@ -714,6 +740,8 @@ export function normalizeCustomTarget(raw, catalog) {
         kind: 'codec',
         interface: exact(audio.interface, 'i2s', 'chips.audio.interface'),
         es7210Address: integer(audio.es7210Address ?? 0, 'chips.audio.es7210Address', { min: 0, max: 119 }),
+        // The codec's own 7-bit address, where the board straps it away from the default.
+        address: audioAddress,
         // The codec's own control bus, or null when it shares the board's.
         i2c: audioI2c === null ? null : { sda: pin(audioI2c.sda, 'chips.audio.i2c.sda'), scl: pin(audioI2c.scl, 'chips.audio.i2c.scl') },
         // MCLK is routed, but the codec clocks itself from BCLK: the pin is held low.
@@ -966,7 +994,7 @@ function gpio(value) {
 // peripheral up, so the constant has to exist even when the hardware does not.
 const noPins = new Proxy({}, { get: () => -1 })
 
-export function renderBoardHeader(target) {
+export function renderBoardHeader(target, { extensionHeader = false } = {}) {
   const i2c = target.buses.i2c || noPins
   const { display, touch, audio, expander } = target.chips
   const adcBattery = target.chips.power?.interface === 'adc' ? target.chips.power : null
@@ -1120,7 +1148,10 @@ inline constexpr RgbControllerCommand rgbControllerCommands[] = {
 ${rgb.controller.commands.map(command => `  { ${command.command}, { ${command.data.join(', ')} }, ${command.data.length}, ${command.delayMs} },`).join('\n')}
 };` : ''}
 }  // namespace gea::platform::board
-`
+${extensionHeader ? `
+// What the board's own code adds to this description (its extension's include/board_extension.h).
+#include "board_extension.h"
+` : ''}`
 }
 
 // The bindings instantiate the same command list with their component's command type.
@@ -1148,7 +1179,7 @@ function cmakeQuote(value) {
   return `"${String(value).replace(/\\/g, '/').replace(/"/g, '\\"')}"`
 }
 
-export function renderTargetCmake(target, includeDir, appDefines = new Set()) {
+export function renderTargetCmake(target, includeDir, appDefines = new Set(), extensionDir = '') {
   const { display, touch, power, imu, audio, expander, rtc } = target.chips
   const chipSource = (source) => `    "\${GEA_CHIPS}/${source}"`
   const bindingSource = (source) => `    "\${GEA_EMBEDDED_ROOT}/targets/esp32/${source}"`
@@ -1228,6 +1259,9 @@ export function renderTargetCmake(target, includeDir, appDefines = new Set()) {
     display?.interface === 'mipi-dsi' ? boardDefine('GEA_EMBEDDED_DISPLAY_RGB_BOUNCE', 0) + boardDefine('GEA_EMBEDDED_DISPLAY_DSI', 1) : '',
     display?.flipRows ? boardDefine('GEA_EMBEDDED_DISPLAY_FLIP_ROWS', 1) : '',
     // The panel's outline, for app code that keeps clear of its edges.
+    touch?.variant === 'cst9220' ? boardDefine('GEA_BOARD_TOUCH_CST9220', 1) : '',
+    imu?.address ? boardDefine('GEA_BOARD_BMI270_I2C_ADDRESS', imu.address) : '',
+    audio?.address ? boardDefine('GEA_BOARD_ES8311_I2C_ADDRESS', audio.address) : '',
     display?.corners === 'round' ? boardDefine('GEA_EMBEDDED_DISPLAY_ROUND', 1) : '',
     Number.isInteger(display?.corners) ? boardDefine('GEA_EMBEDDED_DISPLAY_CORNER_RADIUS', display.corners) : ''
   ].join('')
@@ -1241,7 +1275,9 @@ set(GEA_CUSTOM_TARGET_VIEWPORT_WIDTH "${hasSurface ? surface.width : ''}")
 set(GEA_CUSTOM_TARGET_VIEWPORT_HEIGHT "${hasSurface ? surface.height : ''}")
 ${display?.panel?.transferMode ? `set(GEA_CUSTOM_QSPI_TRANSFER_MODE \"${display.panel.transferMode}\")` : ''}
 ${display?.interface === 'qspi' && display.pclkHz ? `set(GEA_CUSTOM_QSPI_PCLK_HZ ${display.pclkHz})` : ''}
+${display?.devicePixelRatio ? `set(GEA_CUSTOM_TARGET_CSS_DEVICE_PIXEL_RATIO "${display.devicePixelRatio}")` : ''}
 set(GEA_CUSTOM_TARGET_INCLUDE_DIR ${cmakeQuote(includeDir)})
+set(GEA_CUSTOM_TARGET_EXTENSION_DIR ${cmakeQuote(extensionDir)})
 set(GEA_CUSTOM_TARGET_HAS_DISPLAY ${display ? 1 : 0})
 set(GEA_CUSTOM_TARGET_HAS_TOUCH ${touch ? 1 : 0})
 set(GEA_CUSTOM_TARGET_DISPLAY_INTERFACE "${display ? display.interface : ''}")
@@ -1269,14 +1305,37 @@ set(GEA_CUSTOM_TARGET_COMPILE_DEFINITIONS${displayDefines}
 `
 }
 
+// A board's own code: the folder its definition names in `extension`, beside
+// the definition. The base builds it with the board, and everything in it is
+// optional:
+//   board.cmake                the base's main component includes it before it
+//                              registers, with its source, requirement and
+//                              definition lists set, so the board adds to them
+//                              or takes entries out; a gea_board_extension_finish
+//                              function it defines runs after registration
+//   include/                   on the include path; include/board_extension.h
+//                              is included at the end of the generated board.h
+//   sdkconfig.defaults         read after the base's, so it wins
+//   gea-dependencies.json      SDK components, in the base's format; `always`
+//                              in `when` selects one for every app
+// Returns '' for a definition with no extension.
+export function customTargetExtension(definitionPath, definition) {
+  if (!definitionPath || absent(definition?.extension)) return ''
+  const directory = path.resolve(path.dirname(definitionPath), String(definition.extension))
+  if (!existsSync(directory)) throw new Error(`The board's extension folder was not found: ${directory}`)
+  return directory
+}
+
 export function writeCustomTarget({ definitionPath, outDir, catalog, appDefines = new Set() }) {
-  const target = normalizeCustomTarget(JSON.parse(readFileSync(definitionPath, 'utf8')), catalog)
+  const raw = JSON.parse(readFileSync(definitionPath, 'utf8'))
+  const target = normalizeCustomTarget(raw, catalog)
+  const extensionDir = customTargetExtension(definitionPath, raw)
   mkdirSync(outDir, { recursive: true })
   const headerPath = path.join(outDir, 'board.h')
   const cmakePath = path.join(outDir, 'target.cmake')
-  writeIfChanged(headerPath, renderBoardHeader(target))
+  writeIfChanged(headerPath, renderBoardHeader(target, { extensionHeader: Boolean(extensionDir) && existsSync(path.join(extensionDir, 'include', 'board_extension.h')) }))
   writeIfChanged(path.join(outDir, 'gea_qspi_panel_config.h'), renderQspiPanelHeader(target))
-  writeIfChanged(cmakePath, renderTargetCmake(target, outDir, appDefines))
+  writeIfChanged(cmakePath, renderTargetCmake(target, outDir, appDefines, extensionDir))
   let partitionCsv = ''
   if (target.partitions) {
     const { file, payloads } = writePartitionTable({
@@ -1290,7 +1349,7 @@ export function writeCustomTarget({ definitionPath, outDir, catalog, appDefines 
     if (payloads.length > 0) throw new Error('A board definition\'s partitions cannot carry `data` payloads; declare those in the app manifest.')
     partitionCsv = file
   }
-  return { target, headerPath, cmakePath, partitionCsv }
+  return { target, headerPath, cmakePath, partitionCsv, extensionDir }
 }
 
 function writeIfChanged(file, contents) {

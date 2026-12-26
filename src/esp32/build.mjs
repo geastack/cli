@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { deflateRawSync } from 'node:zlib'
 
 import { geastackHome } from '../boards/config.mjs'
-import { loadChipCatalogFromDir, writeCustomTarget } from '../boards/custom-target.mjs'
+import { customTargetExtension, loadChipCatalogFromDir, writeCustomTarget } from '../boards/custom-target.mjs'
 import { resolveButtons, writeButtonsHeader } from '../boards/buttons.mjs'
 import { CliError, ExitCode } from '../errors.mjs'
 import { appCmakeMeta, appCmakeLdFragments, appTargetConfig, appTargetPaths, findAppById } from '../manifest.mjs'
@@ -667,6 +667,10 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   if (bleOta) capabilities.ble = true
   const boardDefinition = selection.targetDefinition ? JSON.parse(readFileSync(selection.targetDefinition, 'utf8')) : null
   Object.assign(capabilities, withBoardPeripherals(capabilities, boardDefinition))
+  // The board's own code beside its definition, with its defaults and SDK components.
+  const boardExtensionDir = customTargetExtension(selection.targetDefinition, boardDefinition)
+  const boardFile = (name) => (boardExtensionDir && existsSync(path.join(boardExtensionDir, name)) ? path.join(boardExtensionDir, name) : '')
+  const boardSdkconfigFile = boardFile('sdkconfig.defaults')
   // Home (gea.targets.esp32.geapp.host) runs programs compiled apart from it,
   // so no analysis of its own source can say which engine features they use:
   // it keeps the engine's defaults (every feature), and the capabilities the
@@ -724,7 +728,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
     if (appDisplay.present === 'async') resolvedBuild.defines.push('GEA_EMBEDDED_DISPLAY_ASYNC_PRESENT=1')
     else if (appDisplay.present && appDisplay.present !== 'sync') throw new Error(`gea.targets.esp32.display.present must be 'sync' or 'async', not '${appDisplay.present}'.`)
   }
-  const { file: sdkconfigFile, defaultsFile, regenerated } = prepareBuildLocalSdkconfig(selection.targetDir, binaryDir, appSdkconfigFile, JSON.stringify(resolvedBuild.overclock?.clockSpeeds), selection.targetDefinition)
+  const { file: sdkconfigFile, defaultsFile, regenerated } = prepareBuildLocalSdkconfig(selection.targetDir, binaryDir, appSdkconfigFile, JSON.stringify(resolvedBuild.overclock?.clockSpeeds), selection.targetDefinition, boardSdkconfigFile)
   if (regenerated) log('sdkconfig defaults changed; the generated sdkconfig was rebuilt from them')
   log(`Using ESP32 target '${selection.target}' at ${selection.targetDir} (idf=${idfTarget} chip=${selection.esptoolChip || idfTarget} flash=${selection.flashSize})`)
 
@@ -750,11 +754,12 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   if (boardDefinition) {
     const definedChips = boardDefinition.chips || {}
     for (const chip of Object.values(definedChips)) {
-      const driver = chip && typeof chip === 'object' ? String(chip.driver || chip.controller || '').toLowerCase() : ''
+      // A variant is another part behind the same binding, with its own SDK component.
+      const driver = chip && typeof chip === 'object' ? String(chip.variant || chip.driver || chip.controller || '').toLowerCase() : ''
       if (driver) capabilities[`chip:${driver}`] = true
     }
   }
-  const dependencyDirectory = prepareCapabilityDependencies(selection.targetDir, binaryDir, capabilities)
+  const dependencyDirectory = prepareCapabilityDependencies(selection.targetDir, binaryDir, capabilities, boardFile('gea-dependencies.json'))
   const buildConfig = writeBuildConfig(binaryDir, resolvedBuild, { capabilityDependencyDirectory: dependencyDirectory })
   const idfArgs = [`-DIDF_TARGET=${idfTarget}`, `-DGEA_BUILD_CONFIG_FILE=${cmakeValue(buildConfig.cmake)}`, `-DGEA_BUILD_CONFIG_JSON=${cmakeValue(buildConfig.json)}`, `-DGEA_BUILD_CONFIG_HASH=${buildConfig.hash}`]
   childEnv.GEA_BUILD_CONFIG_FILE = cmakeValue(buildConfig.cmake)
@@ -988,7 +993,7 @@ function preparePartitions(app, config, buildDir, targetId) {
     generateWifiConfig(app.root, path.join(binaryDir, 'apps', app.id, 'wifi_config.h'))
   }
 
-  const sdkconfig = applySdkconfigPolicy(new Sdkconfig(sdkconfigFile, defaultsFile, appSdkconfigFile), {
+  const sdkconfig = applySdkconfigPolicy(new Sdkconfig(sdkconfigFile, defaultsFile, appSdkconfigFile, boardSdkconfigFile), {
     selection,
     app,
     capabilities,
@@ -1008,7 +1013,7 @@ function preparePartitions(app, config, buildDir, targetId) {
   applyClocks(sdkconfig, clocks)
   sdkconfig.save()
 
-  const defaultsArg = [defaultsFile, appSdkconfigFile].filter(Boolean).join(';')
+  const defaultsArg = [defaultsFile, boardSdkconfigFile, appSdkconfigFile].filter(Boolean).join(';')
   const sourceSet = app ? listAppSources(app.root) : []
   return { targetDir: selection.targetDir, overclock: clocks, buildDir, binaryDir, sdkconfigFile, defaultsFile, appSdkconfigFile, defaultsArg, idfArgs, childEnv, capabilities, sourceSet, images: buildImages(buildDir) }
 }

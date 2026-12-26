@@ -429,6 +429,41 @@ hardware switch the firmware does not drive, `pinSharing` lists the roles that
 may coincide, e.g. `[["audio", "microSD"]]`; every other pin must still belong
 to one role. The CrowPanel Advance 7.0 definition uses all of these.
 
+#### A board's own code: `extension`
+
+A board with hardware no chip binding covers (a power rail the firmware has to
+open, storage that is not a memory card, a camera module, a console on another
+port) keeps the shared base and adds its own code. `extension` names a folder
+beside the definition, and the `esp32-s31` base builds what is in it with the
+board. Everything in the folder is optional:
+
+- `board.cmake` is included by the base's main component just before it
+  registers. The base's sources, required components and compile definitions
+  are CMake lists by then (`GEA_S31_BOARD_SOURCES`, `GEA_S31_STORAGE_SOURCES`,
+  `GEA_S31_CAMERA_SOURCES`, `GEA_S31_APP_MAIN_SOURCES`,
+  `GEA_S31_BOARD_REQUIRES`, `GEA_S31_BOARD_DEFINITIONS`,
+  `GEA_S31_BASE_DEFINITIONS`, ...), so the board appends to them, removes an
+  entry or replaces a list: its own battery driver in place of the absent one,
+  its own storage in place of the memory card. A
+  `gea_board_extension_finish(<library>)` function it defines runs after
+  registration, for link options and other `target_*` commands.
+- `include/` is on the include path, and `include/board_extension.h` is
+  included at the end of the generated `board.h`, so the board's own pins sit
+  in the same `gea::platform::board` namespace.
+- `sdkconfig.defaults` is read after the base's: where both set an option, the
+  board's value stands.
+- `gea-dependencies.json` lists SDK components in the base's format. `always`
+  in `when` selects one for every app, and an entry with the base's name
+  replaces it.
+
+A definition may also carry `manualBoot` and `usbAppUpdate`, for a board whose
+USB port cannot reset the chip into its ROM loader. `chips.touch.variant`,
+`chips.imu.address`, `chips.audio.address` and
+`chips.display.devicePixelRatio` cover a part that differs only in protocol,
+strapping or pixel density. The ESP-Mosaico
+(`targets/esp32-s31/espressif/mosaico.json` and the `mosaico` folder beside it)
+is the reference.
+
 #### The `esp32-p4` base
 
 A P4 definition takes the same roles, with GPIOs up to 54. The base is the
