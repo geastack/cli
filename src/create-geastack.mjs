@@ -344,18 +344,18 @@ function targetManifest(requestedTargets) {
 
 function targetManifestFromObject(targets = {}) {
   if (!targets || typeof targets !== 'object') return targetManifest([])
-  return {
-    web: targets.web === true,
-    esp32: targets.esp32 === true,
-    rp2350: targets.rp2350 === true,
-    geaos: targets.geaos === true,
-    macos: targets.macos === true,
-    ios: targets.ios === true,
-    tvos: targets.tvos === true,
-    watchos: targets.watchos === true,
-    android: targets.android === true,
-    windows: targets.windows === true
-  }
+
+  const names = Object.keys(targetManifest([]))
+
+  return Object.fromEntries(names.map((name) => [name, readTargetSetting(targets[name])]))
+}
+
+// A target is on when it is `true` or an object of build settings without
+// `enabled: false`. The object is kept, because the board build reads it.
+function readTargetSetting(setting) {
+  if (setting && typeof setting === 'object') return setting.enabled !== false && setting
+
+  return setting === true
 }
 
 function packageJson({ appId, displayName, targets, entry, coreDependency, cliDependency, sourcePackage = {}, sourceManifest = {} }) {
@@ -579,7 +579,7 @@ ${commands}
 }
 
 function isWebOnly(targets) {
-  return targets.web === true && Object.entries(targets).every(([name, enabled]) => name === 'web' || enabled !== true)
+  return Boolean(targets.web) && Object.entries(targets).every(([name, enabled]) => name === 'web' || !enabled)
 }
 
 function shouldInstallDependencies(parsed, io) {
