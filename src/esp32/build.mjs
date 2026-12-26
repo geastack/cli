@@ -1168,10 +1168,17 @@ export function dropCacheFromOtherSource(buildDir, sourceDir) {
 // App capability flags are CMake cache entries. Reconfigure only when those
 // inputs change; ordinary source/CMake dependency changes remain the build
 // system's responsibility. This retains Ninja's sub-second no-op.
+//
+// The package directories are inputs too. The CMake project reads them from
+// the environment when it configures and writes them into the build rules, so
+// a directory that then moves (GEA_COMPILER_DIR pointed at another compiler,
+// a package reinstalled elsewhere) kept building with the old one: `gea flash`
+// reported success and flashed the image the previous compiler had produced.
+const configuredPackageDirs = ['GEA_COMPILER_DIR', 'GEA_CORE_DIR', 'GEA_ENGINE_DIR', 'GEA_HOST_DIR', 'GEA_ELEMENTS_DIR', 'GEA_PLUGIN_DIR', 'GEA_CHIPS_DIR', 'GEA_TARGETS_ROOT']
 export async function ensureConfigured({ idf, prepared, env, dryRun = false, verbose = false, stdout, stderr = console.error }) {
   if (!dryRun) dropCacheFromOtherSource(prepared.binaryDir || prepared.buildDir, prepared.targetDir)
   const signatureFile = path.join(prepared.buildDir, '.gea-configure-args')
-  const signature = [`IDF_PATH=${idf.idfDir}`, `IDF_PYTHON_ENV_PATH=${idf.pythonEnv}`, `-DSDKCONFIG=${prepared.sdkconfigFile}`, `-DSDKCONFIG_DEFAULTS=${prepared.defaultsArg || prepared.defaultsFile}`, ...prepared.idfArgs, ...(prepared.sourceSet || [])].join('\n') + '\n'
+  const signature = [`IDF_PATH=${idf.idfDir}`, `IDF_PYTHON_ENV_PATH=${idf.pythonEnv}`, `-DSDKCONFIG=${prepared.sdkconfigFile}`, `-DSDKCONFIG_DEFAULTS=${prepared.defaultsArg || prepared.defaultsFile}`, ...prepared.idfArgs, ...(prepared.sourceSet || []), ...configuredPackageDirs.filter((name) => env?.[name]).map((name) => `${name}=${env[name]}`)].join('\n') + '\n'
   if (existsSync(path.join(prepared.buildDir, 'CMakeCache.txt')) && existsSync(signatureFile) && readFileSync(signatureFile, 'utf8') === signature) {
     return false
   }

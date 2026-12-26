@@ -236,6 +236,27 @@ test('switching ESP-IDF installations invalidates the configure signature', asyn
   assert.equal(await configure(other), false)
 })
 
+test('pointing the build at another compiler invalidates the configure signature', async (t) => {
+  const fixture = createFixture(t)
+  const idf = activateEspIdf({ env: fixture.env })
+  const buildDir = path.join(fixture.root, 'configure-build')
+  const prepared = {
+    buildDir,
+    targetDir: fixture.esp32Target,
+    sdkconfigFile: path.join(buildDir, 'sdkconfig'),
+    defaultsFile: path.join(fixture.esp32Target, 'sdkconfig.defaults'),
+    idfArgs: ['-DIDF_TARGET=esp32s3']
+  }
+  const configure = (compilerDir) => ensureConfigured({ idf, prepared, env: { ...idf.env, GEA_COMPILER_DIR: compilerDir }, stdout: () => {}, stderr: () => {} })
+  const installed = path.join(fixture.root, 'node_modules/@geastack/compiler')
+  const checkout = path.join(fixture.root, 'compiler')
+  assert.equal(await configure(installed), true)
+  assert.equal(await configure(installed), false)
+  assert.equal(await configure(checkout), true)
+  assert.equal(await configure(checkout), false)
+  assert.equal(fixture.calls().filter((line) => line.endsWith(' reconfigure')).length, 2)
+})
+
 test('ESP-IDF version resolution: default pin, env/option override, and the acceptance rules', async () => {
   assert.equal(DEFAULT_ESP_IDF_VERSION, 'v6.0.2')
 
