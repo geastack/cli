@@ -1025,6 +1025,29 @@ test('a board that is not plugged in is registered without a serial', async (t) 
   assert.deepEqual(boards.later.transports, {})
 })
 
+test('setup does not call a board ready when no app targets it', async (t) => {
+  const fixture = createFixture(t)
+  const packagePath = path.join(fixture.appDir, 'package.json')
+  const packageJson = readJson(packagePath)
+  packageJson.gea.targets.esp32 = false
+  writeJson(packagePath, packageJson)
+  const out = capture()
+  const prompt = scriptedPrompt(['1', 'waveshare-amoled-206', 'desk-amoled', 'n', '', 'y', 'n'])
+  const code = await runGea(['setup', '--dry-run'], {
+    ...out.io,
+    prompt,
+    cwd: fixture.appDir,
+    env: { ...fixture.env, GEA_SERIAL_DEVICES: '' }
+  })
+
+  const text = out.out.join('\n')
+  assert.equal(code, 0, out.err.join('\n'))
+  assert.match(text, /No app in .* targets 'desk-amoled' yet/)
+  assert.doesNotMatch(text, /Ready: gea flash/)
+  assert.match(text, /Board saved, but not ready to flash yet\. See the note above\./)
+  assert.equal(readJson(path.join(fixture.root, '.geastack/boards.json'))['desk-amoled'].target, 'esp32-s3-touch-amoled-2.06')
+})
+
 test('setup with no terminal and nothing to configure names the flags instead of crashing', async (t) => {
   const fixture = createFixture(t)
   await assert.rejects(
