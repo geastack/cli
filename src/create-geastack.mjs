@@ -1,3 +1,4 @@
+import { targetSetting } from './manifest-targets.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -344,18 +345,10 @@ function targetManifest(requestedTargets) {
 
 function targetManifestFromObject(targets = {}) {
   if (!targets || typeof targets !== 'object') return targetManifest([])
-  return {
-    web: targets.web === true,
-    esp32: targets.esp32 === true,
-    rp2350: targets.rp2350 === true,
-    geaos: targets.geaos === true,
-    macos: targets.macos === true,
-    ios: targets.ios === true,
-    tvos: targets.tvos === true,
-    watchos: targets.watchos === true,
-    android: targets.android === true,
-    windows: targets.windows === true
-  }
+
+  const names = Object.keys(targetManifest([]))
+
+  return Object.fromEntries(names.map((name) => [name, targetSetting(targets, name)]))
 }
 
 function packageJson({ appId, displayName, targets, entry, coreDependency, cliDependency, sourcePackage = {}, sourceManifest = {} }) {
@@ -579,7 +572,7 @@ ${commands}
 }
 
 function isWebOnly(targets) {
-  return targets.web === true && Object.entries(targets).every(([name, enabled]) => name === 'web' || enabled !== true)
+  return Boolean(targets.web) && Object.entries(targets).every(([name, enabled]) => name === 'web' || !enabled)
 }
 
 function shouldInstallDependencies(parsed, io) {

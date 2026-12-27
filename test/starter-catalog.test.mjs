@@ -3,7 +3,7 @@ import os from 'node:os'
 import test from 'node:test'
 
 import { discoverBundledStarters, discoverGithubExamples, formatStarterChoice } from '../src/starter-catalog.mjs'
-import { cliRoot } from './helpers/fixture.mjs'
+import { cliRoot, createFixture, writeJson } from './helpers/fixture.mjs'
 
 test('starter catalog exposes the embedded component counter', () => {
   const starters = discoverBundledStarters({ cliPackageRoot: cliRoot })
@@ -54,4 +54,13 @@ test('example catalog hard-codes rich GitHub examples without source files', () 
   assert.equal(macos.description, 'native macOS notes app')
   assert.equal(macos.targets.macos, true)
   assert.equal(formatStarterChoice(macos), 'geaNotes - native macOS notes app [macos]')
+})
+
+test('picker and fallback summary respect configured targets and opt-outs', (t) => {
+  const { root } = createFixture(t)
+  const targets = { web: true, esp32: { build: {} }, rp2350: { boards: {} }, ios: { enabled: false }, android: false }
+  writeJson(`${root}/examples/catalog.json`, [{ id: 'Balls', path: 'apps/balls', targets }])
+  const [starter] = discoverGithubExamples({ cliPackageRoot: root })
+  assert.equal(starter.description, 'Targets: web, esp32, rp2350')
+  assert.equal(formatStarterChoice(starter), 'Balls - Targets: web, esp32, rp2350 [web, esp32, rp2350]')
 })

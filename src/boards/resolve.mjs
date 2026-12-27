@@ -201,14 +201,14 @@ export function resolveBoardSelection({
     idfVersion: board?.idfVersion || targetInfo.idfVersion || '',
     // A board whose USB port cannot be reset into the ROM loader from the host
     // is flashed in manual boot mode by default: BOOT held through a power cycle.
-    manualBoot: Boolean(board?.manualBoot ?? targetInfo.manualBoot),
+    manualBoot: Boolean(board?.manualBoot ?? definition?.manualBoot ?? targetInfo.manualBoot),
     // 'geadev-ota': `gea flash` installs the app through the running firmware
     // over its USB console (GEADEV OTA) and falls back to the ROM downloader.
-    usbAppUpdate: board?.usbAppUpdate || targetInfo.usbAppUpdate || '',
+    usbAppUpdate: board?.usbAppUpdate || definition?.usbAppUpdate || targetInfo.usbAppUpdate || '',
     // The board's USB connector is a USB-UART bridge (e.g. 'ch343') rather than
     // the chip's own USB: flashing and reset go through the bridge's RTS/DTR.
     usbBridge: board?.usbBridge || definition?.usbBridge || targetInfo.usbBridge || '',
-    mainTaskStackSize: board?.mainTaskStackSize || targetInfo.mainTaskStackSize || '',
+    mainTaskStackSize: board?.mainTaskStackSize || definition?.mainTaskStackSize || targetInfo.mainTaskStackSize || '',
     ipcTaskStackSize: board?.ipcTaskStackSize || targetInfo.ipcTaskStackSize || '',
     psramMallocAlwaysInternal: board?.psramMallocAlwaysInternal ?? definition?.psramMallocAlwaysInternal ?? targetInfo.psramMallocAlwaysInternal ?? '',
     consoleBaud: board?.console?.baud ?? definition?.console?.baud ?? targetInfo.console?.baud ?? '',

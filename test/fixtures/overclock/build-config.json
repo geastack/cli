@@ -1,0 +1,10 @@
+{
+  "boards": {
+    "esp32-s3-touch-amoled-2.06": {
+      "overclock": {
+        "defaults": { "cpu": 240, "psram": 80, "flash": 80, "display": 80 },
+        "tested": { "cpu": 240, "psram": 120, "flash": 120, "display": 80 }
+      }
+    }
+  }
+}

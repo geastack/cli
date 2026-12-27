@@ -859,7 +859,7 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
 
   const sourceList = path.join(generatedDir, 'geatsc-sources.txt')
   const generated = readFileSync(sourceList, 'utf8').split('\n').map((line) => line.trim()).filter(Boolean)
-  const nativeSources = summary.nativeSourcePaths
+  const nativeSources = [...summary.nativeSourcePaths, ...(summary.targetNativeSourcePaths?.esp32 || [])]
   const sources = [
     ...generated,
     path.join(generatedDir, 'gea_embedded_font_generated.cpp'),

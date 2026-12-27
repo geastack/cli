@@ -8,7 +8,7 @@ import path from 'node:path'
 // stale target-root sdkconfig old builds left behind. The file starts empty:
 // a partial sdkconfig is valid Kconfig input and IDF fills everything else
 // from sdkconfig.defaults on the first configure.
-export function prepareBuildLocalSdkconfig(targetDir, buildDir, appDefaultsFile = '') {
+export function prepareBuildLocalSdkconfig(targetDir, buildDir, appDefaultsFile = '', clockSignature = '', targetDefinition = '', boardDefaultsFile = '') {
   const normalized = path.normalize(buildDir)
   if (!buildDir || normalized === '..' || normalized.startsWith(`..${path.sep}`) || normalized.split(path.sep).includes('..')) {
     throw new Error(`Invalid ESP32 build directory: ${buildDir}`)
@@ -26,6 +26,12 @@ export function prepareBuildLocalSdkconfig(targetDir, buildDir, appDefaultsFile 
   const stamp = `${file}.inputs`
   const inputs = createHash('sha256')
     .update(readFileSync(defaultsFile))
+    // A board can stop requesting an option (for example PSRAM XIP).
+    // IDF would otherwise retain its previous answer in the app build.
+    .update(targetDefinition ? readFileSync(targetDefinition) : Buffer.alloc(0))
+    // The board's own defaults, read after the base's (its extension folder).
+    .update(boardDefaultsFile ? readFileSync(boardDefaultsFile) : Buffer.alloc(0))
+    .update(clockSignature)
     .update('\0')
     .update(appDefaultsFile && existsSync(appDefaultsFile) ? readFileSync(appDefaultsFile) : Buffer.alloc(0))
     .digest('hex')
@@ -83,6 +89,19 @@ export function withSdkconfigUnset(text, key) {
   return `${out.join('\n')}\n`
 }
 
+// `over` read after `base`, as ESP-IDF reads a SDKCONFIG_DEFAULTS list: each
+// option `over` sets or unsets replaces the line `base` has for it.
+export function layerSdkconfigDefaults(base, over) {
+  let text = base
+  for (const line of splitLines(over)) {
+    const set = /^(CONFIG_\w+)=(.*)$/.exec(line)
+    const unset = /^# (CONFIG_\w+) is not set$/.exec(line)
+    if (set) text = withSdkconfigValue(text, set[1], set[2])
+    else if (unset) text = withSdkconfigUnset(text, unset[1])
+  }
+  return text
+}
+
 function matchSdkconfigValue(text, key) {
   return text.match(new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}=(.*)$`, 'm'))?.[1] ?? ''
 }
@@ -91,12 +110,16 @@ export class Sdkconfig {
   // `appDefaultsFile` is gea.targets.esp32.sdkconfig -- the app's own defaults,
   // layered over the board's. It is kept separate from the board text because
   // the policy has to be able to ask which of the two asked for a setting.
-  constructor(file, defaultsFile, appDefaultsFile = '') {
+  // `boardDefaultsFile` is a composed board's own defaults (its extension
+  // folder), read after the base's: where both name an option, the board's
+  // line is the one that stands.
+  constructor(file, defaultsFile, appDefaultsFile = '', boardDefaultsFile = '') {
     this.file = file
     this.defaultsFile = defaultsFile
     this.appDefaultsFile = appDefaultsFile
     this.text = existsSync(file) ? readFileSync(file, 'utf8') : ''
     this.defaults = existsSync(defaultsFile) ? readFileSync(defaultsFile, 'utf8') : ''
+    if (boardDefaultsFile && existsSync(boardDefaultsFile)) this.defaults = layerSdkconfigDefaults(this.defaults, readFileSync(boardDefaultsFile, 'utf8'))
     this.appDefaults = appDefaultsFile && existsSync(appDefaultsFile) ? readFileSync(appDefaultsFile, 'utf8') : ''
   }
 
@@ -133,6 +156,28 @@ export class Sdkconfig {
 
   save() {
     const current = existsSync(this.file) ? readFileSync(this.file, 'utf8') : null
-    if (current !== this.text) writeFileSync(this.file, this.text)
+    if (current === this.text) return
+    if (current !== null && onlyUnsetsInvisibleOptions(current, this.text)) return
+    writeFileSync(this.file, this.text)
   }
+}
+
+// IDF's configure step writes every option that is visible in the current
+// configuration, set or not, and drops every line for one that is not (its
+// dependencies are off). So when a file IDF generated would only gain
+// "# CONFIG_X is not set" lines for options it does not mention, those options
+// are invisible and the lines change nothing -- but writing them made the next
+// build reconfigure the app and the bootloader, IDF drop them again, and the
+// build after that write them again: a full reconfigure on every build (on the
+// P4 boards: console UART pins, ESP32P4_REV_MIN_*, FLASHFREQ_26M). Any other
+// change writes the whole text as before, so an option another setting makes
+// visible in the same pass still gets its unset.
+function onlyUnsetsInvisibleOptions(current, next) {
+  if (!current.includes('# Automatically generated file. DO NOT EDIT.')) return false
+  const mentioned = (key) => current.includes(`\n${key}=`) || current.includes(`\n# ${key} is not set\n`)
+  const kept = splitLines(next).filter((line) => {
+    const unset = /^# (CONFIG_\S+) is not set$/.exec(line)
+    return !(unset && !mentioned(unset[1]))
+  })
+  return kept.join('\n') === splitLines(current).join('\n')
 }

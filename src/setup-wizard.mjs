@@ -100,9 +100,11 @@ export async function runSetupWizard(ctx, parsed, io) {
       await maybeInstallNpmDependencies(ctx, parsed, io, prompt, { force: true })
     }
     await maybeInitializeBoardTarget(ctx, parsed, io, prompt, boardSetup)
-    if (boardSetup?.flashReady) {
-      const appFlag = boardSetup.app && boardSetup.app.root !== findCurrentApp(ctx.cwd)?.root ? ` --app ${boardSetup.app.id}` : ''
+    if (boardSetup?.app) {
+      const appFlag = boardSetup.app.root !== findCurrentApp(ctx.cwd)?.root ? ` --app ${boardSetup.app.id}` : ''
       ui(io).outro(`Ready: gea flash${boardFlag(ctx, boardSetup.alias)}${appFlag} --monitor`)
+    } else if (boardSetup?.flashReady) {
+      ui(io).outro('Board saved, but not ready to flash yet. See the note above.')
     } else {
       ui(io).outro('Profile saved. Add or select a target backend before flashing this board.')
     }

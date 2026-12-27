@@ -120,7 +120,7 @@ export function rp2350BuildDir(ctx, selection) {
 }
 
 export function buildRp2350({ ctx, selection, app = null, env, dryRun = false, stdout, stderr, configureOnly = false }) {
-  const resolvedBuild = resolveBuildConfig({ app, platform: 'rp2350', board: selection.target, targetBase: selection.targetBase, targetsRoot: ctx.targetsRoot, env })
+  const resolvedBuild = resolveBuildConfig({ app, platform: 'rp2350', board: selection.target, boardContext: { ctx, boardName: selection.boardName }, targetBase: selection.targetBase, targetsRoot: ctx.targetsRoot, env })
   const toolEnv = prepareArmToolchain(env, stderr)
   const cmake = cmakeBinary(toolEnv)
   const buildDir = rp2350BuildDir(ctx, selection)
@@ -131,7 +131,7 @@ export function buildRp2350({ ctx, selection, app = null, env, dryRun = false, s
   if (resolvedBuild.cssDevicePixelRatio) configure.push(`-DGEA_EMBEDDED_CSS_DEVICE_PIXEL_RATIO=${resolvedBuild.cssDevicePixelRatio}`)
   const buildEnv = { ...toolEnv }
   if (app) {
-    const meta = appCmakeMeta(ctx, app)
+    const meta = appCmakeMeta(ctx, app, 'rp2350')
     configure.push(`-DGEA_EMBEDDED_APP=${app.id}`, `-DGEA_EMBEDDED_APP_META=${meta}`)
     const plugins = new Set([
       ...app.compilerPlugins.map((plugin) => path.join(app.root, plugin)),

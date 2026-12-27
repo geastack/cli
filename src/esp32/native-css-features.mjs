@@ -40,7 +40,7 @@ export function nativeSvgSourceNeedsSupport(text) {
 
 export function withNativeCssFeatures(app, features) {
   if (!features.includes('renderer-occlusion-v1') && !features.includes('node-analysis-v1') && !features.includes('node-video-analysis-v1') && !features.includes('node-svg-analysis-v1') && !features.includes('node-aux-v1') && !features.includes('css-storage-v1') && !features.some(feature => /^node-class-capacity-v1-[123]$/.test(feature)) && !features.some(feature => /^css-analysis-v(?:[1-9]|1[0123456789])$/.test(feature))) return features
-  const sources = app.nativeSources || []
+  const sources = [...(app.nativeSources || []), ...(app.targetConfig?.esp32?.nativeSources || [])]
   const components = app.targetConfig?.esp32?.componentDirs || []
   if (!sources.length && !components.length) return features
   // The TS proof cannot bound custom native triangle producers, including

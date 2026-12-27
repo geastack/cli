@@ -397,15 +397,72 @@ SETTIME, an app setting the time) is written back to it.
 `ws`/`dout`/`din`) or a bare I2S amplifier (`ns4168`) that takes `bclk`/`ws`/
 `dout`, an optional separate I2S MEMS microphone on `micBclk`/`micWs`/`micDin`,
 and optional `expander.shutdown` / `expander.mute` lines (high = off). The
-amplifier's binding is compiled only into apps that use audio.
+amplifier's binding is compiled only into apps that use audio. A codec whose
+control lines are not on the board's I2C bus names its own with `i2c`
+(`sda`/`scl`). `mclkUnused: true` holds a routed MCLK pin low and clocks the
+codec from BCLK. `micGainDb` (0-42) is the microphone's default gain.
+
+`power` is a gauge or charger chip on I2C, or `adc_battery` (`interface: "adc"`),
+which reads the battery through a divider on `pins.sense`. `dividerMilli` is
+the battery voltage over the pin's, times 1000. This binding is for the
+ESP32-S31.
 
 `storage.microSD` is `sdmmc-1bit` (`clk`/`cmd`/`data0`) or `spi` (`sck`/`mosi`/
-`miso`, and `cs` unless the slot ties chip select active).
+`miso`, and `cs` unless the slot ties chip select active). The `esp32-s31` base
+also takes `sdmmc-4bit`, with `data1`-`data3`.
+
+`usb.device: "high-speed"` says the ESP32-S31's high-speed USB device port is
+wired to a connector. An app shares the memory card there with `UsbDrive`.
+
+`controls.launcherButton.sharedWs2812` says WS2812 LEDs hang on the button's
+pin: `true` for one LED on a line with its own pull-up, or
+`{ "count": 12, "drive": "push-pull" }` for a chain. Apps set them through
+`Led`. The line goes back to being an input after each frame, so the button
+still reads.
+
+`controls.knob` (`kind: "detent-switches"`, `clockwise`/`counterClockwise`) is a
+knob that closes one of two switches per detent. Its steps arrive as rotary
+events.
 
 When a board multiplexes two peripherals onto the same GPIOs through a
 hardware switch the firmware does not drive, `pinSharing` lists the roles that
 may coincide, e.g. `[["audio", "microSD"]]`; every other pin must still belong
 to one role. The CrowPanel Advance 7.0 definition uses all of these.
+
+#### A board's own code: `extension`
+
+A board with hardware no chip binding covers (a power rail the firmware has to
+open, storage that is not a memory card, a camera module, a console on another
+port) keeps the shared base and adds its own code. `extension` names a folder
+beside the definition, and the `esp32-s31` base builds what is in it with the
+board. Everything in the folder is optional:
+
+- `board.cmake` is included by the base's main component just before it
+  registers. The base's sources, required components and compile definitions
+  are CMake lists by then (`GEA_S31_BOARD_SOURCES`, `GEA_S31_STORAGE_SOURCES`,
+  `GEA_S31_CAMERA_SOURCES`, `GEA_S31_APP_MAIN_SOURCES`,
+  `GEA_S31_BOARD_REQUIRES`, `GEA_S31_BOARD_DEFINITIONS`,
+  `GEA_S31_BASE_DEFINITIONS`, ...), so the board appends to them, removes an
+  entry or replaces a list: its own battery driver in place of the absent one,
+  its own storage in place of the memory card. A
+  `gea_board_extension_finish(<library>)` function it defines runs after
+  registration, for link options and other `target_*` commands.
+- `include/` is on the include path, and `include/board_extension.h` is
+  included at the end of the generated `board.h`, so the board's own pins sit
+  in the same `gea::platform::board` namespace.
+- `sdkconfig.defaults` is read after the base's: where both set an option, the
+  board's value stands.
+- `gea-dependencies.json` lists SDK components in the base's format. `always`
+  in `when` selects one for every app, and an entry with the base's name
+  replaces it.
+
+A definition may also carry `manualBoot` and `usbAppUpdate`, for a board whose
+USB port cannot reset the chip into its ROM loader. `chips.touch.variant`,
+`chips.imu.address`, `chips.audio.address` and
+`chips.display.devicePixelRatio` cover a part that differs only in protocol,
+strapping or pixel density. The ESP-Mosaico
+(`targets/esp32-s31/espressif/mosaico.json` and the `mosaico` folder beside it)
+is the reference.
 
 #### The `esp32-p4` base
 
@@ -415,7 +472,9 @@ Waveshare ESP32-P4 7-inch project (`esp32-p4-waveshare-touch-lcd-7`), as
 names replaces that board's own chips, console, camera sensor and wireless
 wiring. Its sdkconfig and partition table are laid out for the Waveshare's
 32MB flash at DIO 40MHz, so a board with other flash sets `flashSize`,
-`flashMode`, `flashFreq` and its own `partitions`.
+`flashMode`, `flashFreq` and its own `partitions`. A revision 1 board whose core
+supply cannot hold 360 MHz sets `cpuFreq: 320`; firmware for it cannot use
+dynamic frequency scaling or light sleep.
 
 Its display is a parallel RGB panel scanned straight out of the P4's
 in-package PSRAM by the LCD driver, through only a small FIFO: a PSRAM stall

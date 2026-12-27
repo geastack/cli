@@ -8,12 +8,12 @@ import { pathToFileURL } from 'node:url'
 import { deflateRawSync } from 'node:zlib'
 
 import { geastackHome } from '../boards/config.mjs'
-import { loadChipCatalogFromDir, writeCustomTarget } from '../boards/custom-target.mjs'
+import { customTargetExtension, loadChipCatalogFromDir, writeCustomTarget } from '../boards/custom-target.mjs'
 import { resolveButtons, writeButtonsHeader } from '../boards/buttons.mjs'
-import { CliError, ExitCode, fail } from '../errors.mjs'
+import { CliError, ExitCode } from '../errors.mjs'
 import { appCmakeMeta, appCmakeLdFragments, appTargetConfig, appTargetPaths, findAppById } from '../manifest.mjs'
 import { quietSteps, runQuiet } from '../run.mjs'
-import { resolveAppCapabilities, withRendererFeatureDefines } from './capabilities.mjs'
+import { resolveAppCapabilities, withBoardPeripherals, withRendererFeatureDefines } from './capabilities.mjs'
 import { bindManagedComponents, prepareCapabilityDependencies } from './dependencies.mjs'
 import { activateEspIdf, espIdfVersion, idfPyCommand } from './idf-env.mjs'
 import { espIdfVersionForTarget } from './idf-version.mjs'
@@ -31,6 +31,10 @@ import { onPath } from '../toolchain.mjs'
 // sdkconfig must say, which capabilities the firmware links, and when a
 // reconfigure is actually needed.
 
+import { applyClocks, verifyClocks } from './overclock.mjs'
+function fail(message, code) {
+  throw Object.assign(new CliError('ERROR: ' + message), { exitCode: code })
+}
 function safePathFragment(value) {
   return String(value).replace(/[^A-Za-z0-9_.-]/g, '_')
 }
@@ -141,7 +145,7 @@ function linkedBinaryDirs(dir, env) {
   if (existsSync(appBuilds) && !linkTarget(appBuilds)) {
     for (const entry of readdirSync(appBuilds)) candidates.push(path.join(appBuilds, entry))
   }
-  return candidates.map(linkTarget).filter((target) => target && windowsPathKey(target).startsWith(root))
+  return candidates.map(linkTarget).filter((target) => target !== null && windowsPathKey(target).startsWith(root))
 }
 
 export function buildImages(buildDir) {
@@ -157,9 +161,9 @@ export function requireEspIdf(env, log, selection = null) {
   const defaultVersion = espIdfVersionForTarget(selection)
   let idf
   try {
-    idf = activateEspIdf({ env, log, defaultVersion })
+    idf = activateEspIdf({ env, log: (message = "") => log(message), defaultVersion })
   } catch (error) {
-    fail(error.message, ExitCode.missingDependency)
+    fail((error instanceof Error ? error.message : String(error)), ExitCode.missingDependency)
   }
   if (!idf) {
     fail(
@@ -182,6 +186,10 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
   // edit to the app's defaults can ever take effect. The app is the more
   // specific declaration, so it wins.
   const board = (key, value) => sdkconfig.set(key, sdkconfig.appDefaultValue(key) || value)
+
+  // Sites whose chain ends in a root cross-signed by an older one (Google
+  // Trust Services under GlobalSign Root CA) verify only with this on.
+  set('CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY', 'y')
 
   // An app that declares its own partitions replaces the board's table. The
   // path is absolute because a generated table lives in the build directory,
@@ -343,7 +351,7 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
       ...(boardWireless.busWidth === 4 ? { [`D2_${bus}_${slot}`]: 'd2', [`D3_${bus}_${slot}`]: 'd3' } : {})
     }
     for (const [name, key] of Object.entries(pins)) {
-      if (boardWireless.pins[key] >= 0) board(`CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_${name}`, String(boardWireless.pins[key]))
+      if ((boardWireless.pins[key] ?? -1) >= 0) board(`CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_${name}`, String(boardWireless.pins[key]))
     }
   }
 
@@ -482,11 +490,16 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
     // never reach an existing build directory -- which is why an app that asks
     // for a smaller cache or line in its own defaults is honoured rather than
     // silently overruled.
+    // IDF's two RGB bounce buffers stay allocated when Wi-Fi starts.
+    // On the WB-B, with BLE active, the 64 KB cache left only 27 KB for
+    // radio bring-up. Reclaim 32 KB while keeping the 64-byte cache line.
+    const use32Kb = sdkconfig.appDefaultIsSet('CONFIG_ESP32S3_DATA_CACHE_32KB') ||
+      (boardRgbPanel?.driverBounce && capabilities.network && !sdkconfig.appDefaultIsSet('CONFIG_ESP32S3_DATA_CACHE_64KB'))
     if (sdkconfig.appDefaultIsSet('CONFIG_ESP32S3_DATA_CACHE_16KB')) {
       unset('CONFIG_ESP32S3_DATA_CACHE_32KB')
       unset('CONFIG_ESP32S3_DATA_CACHE_64KB')
       set('CONFIG_ESP32S3_DATA_CACHE_16KB', 'y')
-    } else if (sdkconfig.appDefaultIsSet('CONFIG_ESP32S3_DATA_CACHE_32KB')) {
+    } else if (use32Kb) {
       unset('CONFIG_ESP32S3_DATA_CACHE_16KB')
       unset('CONFIG_ESP32S3_DATA_CACHE_64KB')
       set('CONFIG_ESP32S3_DATA_CACHE_32KB', 'y')
@@ -502,7 +515,11 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
       unset('CONFIG_ESP32S3_DATA_CACHE_LINE_64B')
       set('CONFIG_ESP32S3_DATA_CACHE_LINE_32B', 'y')
     } else {
-      unset('CONFIG_ESP32S3_DATA_CACHE_LINE_16B')
+      // IDF offers the 16-byte line only with a 16 or 32 KB cache. With the
+      // 64 KB cache the symbol does not exist, kconfgen drops a "not set" line
+      // for it, and writing it again here changed the sdkconfig on every build
+      // -- a full CMake reconfigure of the app and bootloader each time.
+      if (use32Kb) unset('CONFIG_ESP32S3_DATA_CACHE_LINE_16B')
       unset('CONFIG_ESP32S3_DATA_CACHE_LINE_32B')
       set('CONFIG_ESP32S3_DATA_CACHE_LINE_64B', 'y')
     }
@@ -582,6 +599,7 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
   }
 
   if (!app) return sdkconfig
+  if (capabilities.usb_drive) set('CONFIG_TINYUSB_MSC_ENABLED', 'y')
   if (capabilities.ble) {
     set('CONFIG_BT_ENABLED', 'y')
     unset('CONFIG_BT_BLUEDROID_ENABLED')
@@ -600,6 +618,24 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
       if (sdkconfig.defaultIsSet('CONFIG_BT_NIMBLE_ROLE_CENTRAL')) set('CONFIG_BT_NIMBLE_ROLE_CENTRAL', 'y')
       if (sdkconfig.defaultIsSet('CONFIG_BT_NIMBLE_ROLE_OBSERVER')) set('CONFIG_BT_NIMBLE_ROLE_OBSERVER', 'y')
     }
+  } else if (capabilities.bluetooth_speaker) {
+    // VIEWE's own speaker settings for the DesKnob, with the stack's buffers in
+    // PSRAM. Cover art stays off: it opens a second connection to the phone for
+    // pictures nothing here shows.
+    set('CONFIG_BT_ENABLED', 'y')
+    unset('CONFIG_BT_NIMBLE_ENABLED')
+    set('CONFIG_BT_BLUEDROID_ENABLED', 'y')
+    unset('CONFIG_BTDM_CTRL_MODE_BLE_ONLY')
+    unset('CONFIG_BTDM_CTRL_MODE_BTDM')
+    set('CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY', 'y')
+    set('CONFIG_BT_CLASSIC_ENABLED', 'y')
+    set('CONFIG_BT_A2DP_ENABLE', 'y')
+    set('CONFIG_BT_AVRCP_ENABLED', 'y')
+    unset('CONFIG_BT_AVRCP_CT_COVER_ART_ENABLED')
+    set('CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST', 'y')
+    // bluetooth_speaker.cpp sets the codec's volume and opens the mixer from the
+    // stack's callback task; its default 3 KB is sized for the callbacks alone.
+    set('CONFIG_BT_BTC_TASK_STACK_SIZE', '6144')
   } else if (sdkconfig.appDefaultIsSet('CONFIG_BT_ENABLED')) {
     // The app does not use the Gea BLE API but turns the controller on in its
     // own sdkconfig: it drives a Bluetooth stack from its own native sources.
@@ -620,12 +656,21 @@ export function applySdkconfigPolicy(sdkconfig, { selection, app, capabilities, 
 
 // Resolves every input of an ESP32 build without running it: build dir,
 // sdkconfig, generated headers, cache arguments and the child environment.
+/**
+ * @param {{ ctx: object, selection: object, app?: object | null, env?: Record<string, string | undefined>, log?: (message?: string) => void, bleOta?: boolean, dryRun?: boolean }} input
+ */
 export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env || process.env, log = () => {}, bleOta = false, dryRun = false }) {
   if (!selection.targetDir || !existsSync(path.join(selection.targetDir, 'CMakeLists.txt'))) {
     fail(`ESP32 target '${selection.target}' has no project directory (${selection.targetDir || 'unset'}). Is @geastack/targets installed?`, ExitCode.missingDependency)
   }
   const capabilities = app ? resolveAppCapabilities(ctx, app, { env }) : { network: false, ble: false, bleApi: false, audio: false, bindings: [], features: [] }
   if (bleOta) capabilities.ble = true
+  const boardDefinition = selection.targetDefinition ? JSON.parse(readFileSync(selection.targetDefinition, 'utf8')) : null
+  Object.assign(capabilities, withBoardPeripherals(capabilities, boardDefinition))
+  // The board's own code beside its definition, with its defaults and SDK components.
+  const boardExtensionDir = customTargetExtension(selection.targetDefinition, boardDefinition)
+  const boardFile = (name) => (boardExtensionDir && existsSync(path.join(boardExtensionDir, name)) ? path.join(boardExtensionDir, name) : '')
+  const boardSdkconfigFile = boardFile('sdkconfig.defaults')
   // Home (gea.targets.esp32.geapp.host) runs programs compiled apart from it,
   // so no analysis of its own source can say which engine features they use:
   // it keeps the engine's defaults (every feature), and the capabilities the
@@ -651,7 +696,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   // Console-created native nodes require the retained runtime even when the
   // app's original source could use the direct-canvas specialization.
   const buildCapabilities = env.GEA_NATIVE_DEBUGGER === '1' ? { ...capabilities, features: capabilities.features.filter(f => !f.startsWith('runtime-analysis-')) } : capabilities
-  const resolvedBuild = resolveBuildConfig({ app: env.GEA_NATIVE_DEBUGGER === '1' ? appForNativeDebugger(app, 'esp32') : app, platform: 'esp32', board: selection.target, targetBase: selection.targetBase, targetDefinition: selection.targetDefinition, targetsRoot: ctx.targetsRoot, env, capabilities: buildCapabilities })
+  const resolvedBuild = resolveBuildConfig({ app: app && env.GEA_NATIVE_DEBUGGER === '1' ? appForNativeDebugger(app, 'esp32') : app, platform: 'esp32', board: selection.target, boardContext: { ctx, boardName: selection.boardName }, targetBase: selection.targetBase, targetDefinition: selection.targetDefinition, targetsRoot: ctx.targetsRoot, env, capabilities: buildCapabilities })
   const idfTarget = selection.idfTarget || 'esp32s3'
   const buildDir = esp32BuildDir(ctx, selection, app?.id, env)
   // Everything CMake is told about -- its binary directory and the files the
@@ -664,7 +709,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   // the board's. IDF reads a ';'-separated SDKCONFIG_DEFAULTS list in order, so
   // the app's file is last and wins wherever the two disagree.
   const appEsp32Config = app ? appTargetConfig(app, 'esp32', selection.target) : null
-  const appSdkconfigFile = appEsp32Config?.sdkconfig ? path.join(app.root, appEsp32Config.sdkconfig) : ''
+  const appSdkconfigFile = app && appEsp32Config?.sdkconfig ? path.join(app.root, appEsp32Config.sdkconfig) : ''
   // gea.targets.esp32.display: the RGB panel pipeline an app opts into.
   //   copyBack: 'dma'  the strip copy-back runs on GDMA, freeing the worker core;
   //                    it cannot wait out bounce refills, so partial UI repaints tear
@@ -683,7 +728,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
     if (appDisplay.present === 'async') resolvedBuild.defines.push('GEA_EMBEDDED_DISPLAY_ASYNC_PRESENT=1')
     else if (appDisplay.present && appDisplay.present !== 'sync') throw new Error(`gea.targets.esp32.display.present must be 'sync' or 'async', not '${appDisplay.present}'.`)
   }
-  const { file: sdkconfigFile, defaultsFile, regenerated } = prepareBuildLocalSdkconfig(selection.targetDir, binaryDir, appSdkconfigFile)
+  const { file: sdkconfigFile, defaultsFile, regenerated } = prepareBuildLocalSdkconfig(selection.targetDir, binaryDir, appSdkconfigFile, JSON.stringify(resolvedBuild.overclock?.clockSpeeds), selection.targetDefinition, boardSdkconfigFile)
   if (regenerated) log('sdkconfig defaults changed; the generated sdkconfig was rebuilt from them')
   log(`Using ESP32 target '${selection.target}' at ${selection.targetDir} (idf=${idfTarget} chip=${selection.esptoolChip || idfTarget} flash=${selection.flashSize})`)
 
@@ -706,14 +751,15 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   // A composed board's chips select their SDK components the same way
   // (gea-dependencies.json `when: ["chip:cst9217"]`): a touch driver is pulled
   // only for the board that has that controller.
-  if (selection.targetDefinition) {
-    const definedChips = JSON.parse(readFileSync(selection.targetDefinition, 'utf8')).chips || {}
+  if (boardDefinition) {
+    const definedChips = boardDefinition.chips || {}
     for (const chip of Object.values(definedChips)) {
-      const driver = chip && typeof chip === 'object' ? String(chip.driver || chip.controller || '').toLowerCase() : ''
+      // A variant is another part behind the same binding, with its own SDK component.
+      const driver = chip && typeof chip === 'object' ? String(chip.variant || chip.driver || chip.controller || '').toLowerCase() : ''
       if (driver) capabilities[`chip:${driver}`] = true
     }
   }
-  const dependencyDirectory = prepareCapabilityDependencies(selection.targetDir, binaryDir, capabilities)
+  const dependencyDirectory = prepareCapabilityDependencies(selection.targetDir, binaryDir, capabilities, boardFile('gea-dependencies.json'))
   const buildConfig = writeBuildConfig(binaryDir, resolvedBuild, { capabilityDependencyDirectory: dependencyDirectory })
   const idfArgs = [`-DIDF_TARGET=${idfTarget}`, `-DGEA_BUILD_CONFIG_FILE=${cmakeValue(buildConfig.cmake)}`, `-DGEA_BUILD_CONFIG_JSON=${cmakeValue(buildConfig.json)}`, `-DGEA_BUILD_CONFIG_HASH=${buildConfig.hash}`]
   childEnv.GEA_BUILD_CONFIG_FILE = cmakeValue(buildConfig.cmake)
@@ -726,6 +772,7 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
   let boardCamera = null
   let boardCache = null
   let boardChipRevision = 0
+  let clocks = resolvedBuild.overclock
   // Physical buttons: the board's JSON list with the app's changes, generated
   // into a header the firmware's button service includes.
   const buttons = resolveButtons({ board: selection.buttons || [], app, platform: 'esp32', boardId: selection.target })
@@ -769,11 +816,13 @@ export function prepareEsp32Build({ ctx, selection, app = null, env = ctx.env ||
       boardPsram.mode = normalizePsramMode(boardPsram.mode)
     }
     const display = generated.target.chips?.display
-    boardRgbPanel = display?.interface === 'rgb' ? { restartInVsync: display.restartInVsync !== false } : false
+    boardRgbPanel = display?.interface === 'rgb' ? { driverBounce: display.driverBounce, restartInVsync: display.restartInVsync !== false } : false
     boardWireless = generated.target.wireless
     boardCamera = generated.target.camera
     boardCache = generated.target.cache
     boardChipRevision = generated.target.chipRevision
+    // The board's 320 MHz is set at boot, on top of ESP-IDF's 360 MHz setup.
+    if (clocks && clocks.clockSpeeds.cpu === generated.target.cpuFreq) clocks = { ...clocks, clockSpeeds: { ...clocks.clockSpeeds, cpu: 360 } }
     log(`Generated custom board files in ${outDir} (${path.basename(generated.headerPath)}, ${path.basename(generated.cmakePath)})`)
   }
 
@@ -782,7 +831,7 @@ function runAppPrebuild(app, config, { dryRun, log }) {
   log(`App prebuild: ${config.prebuild}`)
   if (dryRun) return
   const result = spawnSync(config.prebuild, { cwd: app.root, shell: true, stdio: 'inherit' })
-  if (result.error) throw new CliError(`App prebuild failed to start: ${result.error.message}`, ExitCode.buildFailed)
+  if (result.error) fail(`App prebuild failed to start: ${result.error.message}`, ExitCode.buildFailed)
   if (result.status !== 0) {
     fail(`App prebuild exited ${result.status}: ${config.prebuild}`, ExitCode.buildFailed)
   }
@@ -829,7 +878,7 @@ function preparePartitions(app, config, buildDir, targetId) {
       if (capabilities.network) fail('services.wifi=disabled conflicts with the app network capabilities', ExitCode.usage)
       capabilities.network = false
     }
-    const meta = appCmakeMeta(ctx, app)
+    const meta = appCmakeMeta(ctx, app, 'esp32')
     // gea.cssDevicePixelRatio lands in two places that have to agree. The
     // layout ratio travels with the app's own defines, because those go on the
     // whole native build -- the framework's runtime.cpp is what reads it. The
@@ -846,7 +895,7 @@ function preparePartitions(app, config, buildDir, targetId) {
     // Video reachability is not yet part of analysis. Keep H264 by default;
     // an app that only uses PCM/JPEG can explicitly exclude it.
     const h264Used = capabilities.network && !resolvedBuild.defines.includes('GEA_EMBEDDED_H264_UNUSED=1')
-    const appDefines = [env.GEA_NATIVE_DEBUGGER === '1' && 'GEA_NATIVE_DEBUGGER=1', env.GEA_NATIVE_DEBUGGER === '1' && `GEA_NATIVE_DEBUGGER_FPS=${debugFps(env.GEA_DEBUGGER_FPS === '0' ? undefined : env.GEA_DEBUGGER_FPS)}`, withRendererFeatureDefines(resolvedBuild.defines.join(';'), env.GEA_NATIVE_DEBUGGER === '1' ? capabilities.features.filter(f => f === 'worker-realms') : capabilities.features, { devicePixelRatio: cssDpr ? Number(cssDpr) : undefined }), cssDpr && `GEA_EMBEDDED_CSS_LAYOUT_DEVICE_PIXEL_RATIO=${cssDpr}`, !capabilities.websocket && 'GEA_EMBEDDED_WEBSOCKET_DISABLED=1']
+    const appDefines = [env.GEA_NATIVE_DEBUGGER === '1' && 'GEA_NATIVE_DEBUGGER=1', env.GEA_NATIVE_DEBUGGER === '1' && `GEA_NATIVE_DEBUGGER_FPS=${debugFps(env.GEA_DEBUGGER_FPS === '0' ? undefined : env.GEA_DEBUGGER_FPS)}`, withRendererFeatureDefines(resolvedBuild.defines.join(';'), env.GEA_NATIVE_DEBUGGER === '1' ? capabilities.features.filter(f => f === 'worker-realms') : capabilities.features, { devicePixelRatio: cssDpr ? Number(cssDpr) : undefined }), cssDpr && `GEA_EMBEDDED_CSS_LAYOUT_DEVICE_PIXEL_RATIO=${cssDpr}`, appEsp32Config.maxNodes && `GEA_EMBEDDED_MAX_NODES=${appEsp32Config.maxNodes}`, !capabilities.websocket && 'GEA_EMBEDDED_WEBSOCKET_DISABLED=1']
       .filter(Boolean)
       .join(';')
     // @geastack/parallel's regions run compiled code on the second core. Its
@@ -926,9 +975,13 @@ function preparePartitions(app, config, buildDir, targetId) {
       `-DGEA_EMBEDDED_CAPABILITY_AUDIO=${capabilities.audio ? 1 : 0}`,
       `-DGEA_EMBEDDED_CAPABILITY_WEBSOCKET=${capabilities.websocket ? 1 : 0}`,
       `-DGEA_EMBEDDED_CAPABILITY_CAMERA=${capabilities.bindings.includes('camera') ? 1 : 0}`,
+      `-DGEA_EMBEDDED_CAPABILITY_DEVICE_IO=${capabilities.deviceIo === false ? 0 : 1}`,
       `-DGEA_EMBEDDED_CAPABILITY_RTC=${rtcUsed ? 1 : 0}`,
       `-DGEA_EMBEDDED_CAPABILITY_H264=${h264Used ? 1 : 0}`
     )
+    // Include the single-channel lab switch in the configure signature so
+    // removing it restores normal joins on an incremental build.
+    if (capabilities.lora) idfArgs.push(`-DGEA_JOIN_CHECK=${env.GEA_JOIN_CHECK === '1' ? 1 : 0}`)
     // IDF's MINIMAL_BUILD component-requirements pass runs before normal
     // CMake cache propagation; environment values stay visible there, so
     // conditional components such as bt enter the dependency graph.
@@ -940,7 +993,7 @@ function preparePartitions(app, config, buildDir, targetId) {
     generateWifiConfig(app.root, path.join(binaryDir, 'apps', app.id, 'wifi_config.h'))
   }
 
-  applySdkconfigPolicy(new Sdkconfig(sdkconfigFile, defaultsFile, appSdkconfigFile), {
+  const sdkconfig = applySdkconfigPolicy(new Sdkconfig(sdkconfigFile, defaultsFile, appSdkconfigFile, boardSdkconfigFile), {
     selection,
     app,
     capabilities,
@@ -956,11 +1009,13 @@ function preparePartitions(app, config, buildDir, targetId) {
     boardCache,
     boardChipRevision,
     geappHost
-  }).save()
+  })
+  applyClocks(sdkconfig, clocks)
+  sdkconfig.save()
 
-  const defaultsArg = [defaultsFile, appSdkconfigFile].filter(Boolean).join(';')
+  const defaultsArg = [defaultsFile, boardSdkconfigFile, appSdkconfigFile].filter(Boolean).join(';')
   const sourceSet = app ? listAppSources(app.root) : []
-  return { buildDir, binaryDir, sdkconfigFile, defaultsFile, appSdkconfigFile, defaultsArg, idfArgs, childEnv, capabilities, sourceSet, images: buildImages(buildDir) }
+  return { targetDir: selection.targetDir, overclock: clocks, buildDir, binaryDir, sdkconfigFile, defaultsFile, appSdkconfigFile, defaultsArg, idfArgs, childEnv, capabilities, sourceSet, images: buildImages(buildDir) }
 }
 
 // Home's program ABI: what every program shares with Home beyond what its
@@ -1047,7 +1102,7 @@ function writeGeappSdk(ctx, binaryDir, { selection, app, defines, cssDpr, idfPat
   const { abi, defines: sortedDefines, idf, epoch } = geappAbi({
     board: selection.target,
     defines,
-    idfPath,
+    idfPath: idfPath || '',
     epochFile: path.join(ctx.targetsRoot, 'targets', 'esp32', 'geapp', 'abi-epoch.json')
   })
   writeFileSync(path.join(binaryDir, 'geapp-sdk.json'), JSON.stringify({
@@ -1113,10 +1168,17 @@ export function dropCacheFromOtherSource(buildDir, sourceDir) {
 // App capability flags are CMake cache entries. Reconfigure only when those
 // inputs change; ordinary source/CMake dependency changes remain the build
 // system's responsibility. This retains Ninja's sub-second no-op.
+//
+// The package directories are inputs too. The CMake project reads them from
+// the environment when it configures and writes them into the build rules, so
+// a directory that then moves (GEA_COMPILER_DIR pointed at another compiler,
+// a package reinstalled elsewhere) kept building with the old one: `gea flash`
+// reported success and flashed the image the previous compiler had produced.
+const configuredPackageDirs = ['GEA_COMPILER_DIR', 'GEA_CORE_DIR', 'GEA_ENGINE_DIR', 'GEA_HOST_DIR', 'GEA_ELEMENTS_DIR', 'GEA_PLUGIN_DIR', 'GEA_CHIPS_DIR', 'GEA_TARGETS_ROOT']
 export async function ensureConfigured({ idf, prepared, env, dryRun = false, verbose = false, stdout, stderr = console.error }) {
   if (!dryRun) dropCacheFromOtherSource(prepared.binaryDir || prepared.buildDir, prepared.targetDir)
   const signatureFile = path.join(prepared.buildDir, '.gea-configure-args')
-  const signature = [`IDF_PATH=${idf.idfDir}`, `IDF_PYTHON_ENV_PATH=${idf.pythonEnv}`, `-DSDKCONFIG=${prepared.sdkconfigFile}`, `-DSDKCONFIG_DEFAULTS=${prepared.defaultsArg || prepared.defaultsFile}`, ...prepared.idfArgs, ...(prepared.sourceSet || [])].join('\n') + '\n'
+  const signature = [`IDF_PATH=${idf.idfDir}`, `IDF_PYTHON_ENV_PATH=${idf.pythonEnv}`, `-DSDKCONFIG=${prepared.sdkconfigFile}`, `-DSDKCONFIG_DEFAULTS=${prepared.defaultsArg || prepared.defaultsFile}`, ...prepared.idfArgs, ...(prepared.sourceSet || []), ...configuredPackageDirs.filter((name) => env?.[name]).map((name) => `${name}=${env[name]}`)].join('\n') + '\n'
   if (existsSync(path.join(prepared.buildDir, 'CMakeCache.txt')) && existsSync(signatureFile) && readFileSync(signatureFile, 'utf8') === signature) {
     return false
   }
@@ -1250,6 +1312,7 @@ export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx
     }
   }
 
+  if (!dryRun && prepared.overclock) verifyClocks(readFileSync(prepared.sdkconfigFile, 'utf8'), prepared.overclock)
   publishEsp32Output({ ctx, app, images: prepared.images, output, dryRun, stdout })
   return prepared
 }
@@ -1296,7 +1359,7 @@ export function resolveEsp32Output({ ctx, app, output = '' }) {
   if (output === true) fail('--output needs a file path, e.g. --output build/firmware.bin', ExitCode.usage)
   if (output) return path.resolve(ctx.cwd, output)
   const declared = app ? appTargetConfig(app, 'esp32').output : ''
-  return declared ? path.join(app.root, declared) : ''
+  return declared && app ? path.join(app.root, declared) : ''
 }
 
 export function publishEsp32Output({ ctx, app, images, output = '', dryRun = false, stdout = console.log }) {

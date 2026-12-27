@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test, { after } from 'node:test'
 import { normalizeApp } from '../src/manifest.mjs'
-import { resolveBuildConfig, renderBuildCmake, validateBuildManifest, writeBuildConfig, nativeScriptBuildEnv } from '../src/build-config.mjs'
+import { resolveAppBuildConfig, resolveBuildConfig, renderBuildCmake, validateBuildManifest, writeBuildConfig, nativeScriptBuildEnv } from '../src/build-config.mjs'
 import { prepareEsp32Build } from '../src/esp32/build.mjs'
 import { createFixture, writeJson } from './helpers/fixture.mjs'
 import { createContext } from '../src/context.mjs'
@@ -38,8 +38,8 @@ writeJson(path.join(targetsRoot, 'build-config.json'), {
     'esp32-s3-lilygo-t-display-s3-long': { ...base, constraints: { 'renderer.fuseReplayFlush': [false] } }
   }
 })
-const integrationTargetsRoot = process.env.GEA_TEST_TARGETS_ROOT
-const examplesRoot = process.env.GEA_TEST_EXAMPLES_ROOT
+const integrationTargetsRoot = process.env.GEA_TEST_TARGETS_ROOT || ''
+const examplesRoot = process.env.GEA_TEST_EXAMPLES_ROOT || ''
 const integration = { skip: !integrationTargetsRoot || !examplesRoot ? 'Set GEA_TEST_TARGETS_ROOT and GEA_TEST_EXAMPLES_ROOT for source migration checks' : false }
 const board = 'esp32-s3-touch-amoled-1.8'
 function app(manifest = {}) {
@@ -136,7 +136,7 @@ test('all migrated example settings are independent of application identity', in
     'css-3d-cube': ['rp2350-tufty-2350']
   }
   for (const [name, boards] of Object.entries(cases)) {
-    const pkg = JSON.parse(fs.readFileSync(path.join(examplesRoot, 'apps', name, 'package.json')))
+    const pkg = JSON.parse(fs.readFileSync(path.join(examplesRoot, 'apps', name, 'package.json'), 'utf8'))
     for (const id of boards) {
       const input = { app: normalizeApp('/app', pkg), platform: id.startsWith('rp') ? 'rp2350' : 'esp32', board: id, targetsRoot: integrationTargetsRoot }
       const before = resolveBuildConfig(input)
@@ -148,7 +148,7 @@ test('all migrated example settings are independent of application identity', in
 })
 
 test('bouncing balls keeps the qualified 1.8 profile and panel restrictions on other boards', integration, () => {
-  const pkg = JSON.parse(fs.readFileSync(path.join(examplesRoot, 'apps/bouncing-balls-jsx/package.json')))
+  const pkg = JSON.parse(fs.readFileSync(path.join(examplesRoot, 'apps/bouncing-balls-jsx/package.json'), 'utf8'))
   const balls = normalizeApp('/app', pkg)
   const result = resolveBuildConfig({ app: balls, platform: 'esp32', board, targetsRoot: integrationTargetsRoot })
   assert.equal(result.settings.compiler.generatedCodeOptimization, 'O2')
@@ -164,9 +164,9 @@ test('bouncing balls keeps the qualified 1.8 profile and panel restrictions on o
 })
 
 test('bouncing balls inherits its common ESP32 settings on every catalog board', integration, () => {
-  const pkg = JSON.parse(fs.readFileSync(path.join(examplesRoot, 'apps/bouncing-balls-jsx/package.json')))
+  const pkg = JSON.parse(fs.readFileSync(path.join(examplesRoot, 'apps/bouncing-balls-jsx/package.json'), 'utf8'))
   const balls = normalizeApp('/app', pkg)
-  const catalog = JSON.parse(fs.readFileSync(path.join(integrationTargetsRoot, 'targets.json')))
+  const catalog = JSON.parse(fs.readFileSync(path.join(integrationTargetsRoot, 'targets.json'), 'utf8'))
   for (const [id, entry] of Object.entries(catalog)) {
     if (entry.appPlatform !== 'esp32') continue
     const resolved = resolveBuildConfig({ app: balls, platform: 'esp32', board: id, targetsRoot: integrationTargetsRoot })
@@ -199,7 +199,7 @@ test('shared panel preferences apply only to supported drivers; explicit overrid
 })
 
 test('bouncing balls declares each identical build choice once, with only differing board exceptions', integration, () => {
-  const esp32 = JSON.parse(fs.readFileSync(path.join(examplesRoot, 'apps/bouncing-balls-jsx/package.json'))).gea.targets.esp32
+  const esp32 = JSON.parse(fs.readFileSync(path.join(examplesRoot, 'apps/bouncing-balls-jsx/package.json'), 'utf8')).gea.targets.esp32
   // A board exception exists only to differ from the base. Two boards that both
   // need the same non-base value (a panel constraint they share) each declare it,
   // so identical choices are checked against the base, not against each other.
@@ -235,18 +235,37 @@ test('gea config uses the same resolver as real ESP32 preparation', async (t) =>
   const fixture = createFixture(t)
   fs.copyFileSync(path.join(targetsRoot, 'build-config.json'), path.join(fixture.installed('targets'), 'build-config.json'))
   const pkgFile = path.join(fixture.appDir, 'package.json')
-  const pkg = JSON.parse(fs.readFileSync(pkgFile))
+  const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'))
   pkg.gea.build = { ui: { styleStorage: 'shared' }, renderer: { subtreeRevealChecks: false } }
   writeJson(pkgFile, pkg)
   const output = []
   await runGea(['config', '--target', 'esp32-s3-touch-amoled-2.06'], { cwd: fixture.appDir, env: {}, stdout: x => output.push(x) })
   const reported = JSON.parse(output.at(-1))
   const ctx = createContext(parseArgs([]), {}, fixture.appDir)
-  const prepared = prepareEsp32Build({ ctx, selection: { target: 'esp32-s3-touch-amoled-2.06', targetDir: fixture.esp32Target }, app: normalizeApp(fixture.appDir, pkg), env: { HOME: fixture.root }, dryRun: true })
-  const built = JSON.parse(fs.readFileSync(path.join(prepared.buildDir, 'gea-build-config.json')))
+  const prepared = prepareEsp32Build({ ctx: { ...ctx, targetsRoot: fixture.installed("targets"), chipsPackageDir: "" }, selection: { target: 'esp32-s3-touch-amoled-2.06', targetDir: fixture.esp32Target }, app: normalizeApp(fixture.appDir, pkg), env: { HOME: fixture.root }, dryRun: true })
+  const built = JSON.parse(fs.readFileSync(path.join(prepared.buildDir, 'gea-build-config.json'), 'utf8'))
   assert.deepEqual(reported, built)
   assert.ok(prepared.idfArgs.some(arg => arg.startsWith('-DGEA_BUILD_CONFIG_HASH=')))
   assert.match(prepared.childEnv.GEA_EMBEDDED_APP_DEFINES, /GEA_EMBEDDED_SUBTREE_REVEAL_CHECK=0/)
+})
+
+test('external radio apps use the build project analyzer for config and firmware', t => {
+  const project = createFixture(t)
+  const external = createFixture(t)
+  const compiler = path.join(project.installed('compiler'), 'dist/cli.js')
+  fs.writeFileSync(compiler, fs.readFileSync(compiler, 'utf8').replace('bindings=audio;fetch', 'bindings=lorawan'))
+  const ctx = createContext(parseArgs([]), project.env, project.appDir)
+  const pkg = JSON.parse(fs.readFileSync(path.join(external.appDir, 'package.json'), 'utf8'))
+  const app = normalizeApp(external.appDir, pkg)
+  const selection = { target: 'esp32-s3-touch-amoled-2.06', targetDir: project.esp32Target }
+  const reported = resolveAppBuildConfig({ app, platform: 'esp32', board: selection.target, boardContext: { ctx } })
+  assert.equal(reported.capabilities.lora, true)
+  for (const check of [true, false]) {
+    const env = { ...project.env, ...(check && { GEA_JOIN_CHECK: '1' }) }
+    const prepared = prepareEsp32Build({ ctx, selection, app, env, dryRun: true })
+    assert.deepEqual(prepared.capabilities.bindings, reported.capabilities.bindings)
+    assert.ok(prepared.idfArgs.includes('-DGEA_JOIN_CHECK=' + Number(check)))
+  }
 })
 
 test('board build glue has no example-name conditionals or named optimization presets', integration, () => {
@@ -268,7 +287,7 @@ test('board build glue has no example-name conditionals or named optimization pr
 
 test('native WASM canvas and macOS module-graph choices survive renaming', integration, () => {
   for (const [name, platform] of [['canvas-3d', 'web'], ['gea3d-cube', 'web'], ['three-angle-metal', 'macos']]) {
-    const pkg = JSON.parse(fs.readFileSync(path.join(examplesRoot, 'apps', name, 'package.json')))
+    const pkg = JSON.parse(fs.readFileSync(path.join(examplesRoot, 'apps', name, 'package.json'), 'utf8'))
     const before = resolveBuildConfig({ app: normalizeApp('/app', pkg), platform, targetsRoot: integrationTargetsRoot })
     const after = resolveBuildConfig({ app: normalizeApp('/renamed', { ...pkg, gea: { ...pkg.gea, id: 'renamed' } }), platform, targetsRoot: integrationTargetsRoot })
     assert.deepEqual(after, before)
@@ -287,7 +306,7 @@ test('obsolete controls are rejected instead of advertised as optimizations', ()
 test('script adapters resolve the app installation and retain its configuration provenance', () => {
   const application = normalizeApp(suite.appDir, { name: 'desktop-app', gea: { targets: { macos: true } } })
   const env = nativeScriptBuildEnv(application, 'macos', {})
-  const config = JSON.parse(fs.readFileSync(env.GEA_BUILD_CONFIG_JSON))
+  const config = JSON.parse(fs.readFileSync(env.GEA_BUILD_CONFIG_JSON, 'utf8'))
   assert.equal(config.settings.compiler.allowAny, true)
   assert.equal(config.origins['compiler.allowAny'], 'platform defaults.compiler.allowAny')
 })
@@ -296,7 +315,7 @@ test('removing a DPR override restores the board value in generated state', () =
   const withOverride = writeBuildConfig(suite.root, resolve({ cssDevicePixelRatio: 2 }))
   const reset = writeBuildConfig(suite.root, resolve({}))
   assert.notEqual(reset.hash, withOverride.hash)
-  assert.equal(JSON.parse(fs.readFileSync(reset.json)).cssDevicePixelRatio, 1.5)
+  assert.equal(JSON.parse(fs.readFileSync(reset.json, 'utf8')).cssDevicePixelRatio, 1.5)
 })
 
 const canvasProof = { features: ['runtime-analysis-v1', 'runtime-canvas-only'], bindings: ['display'], network: false, audio: false, ble: false }
@@ -336,7 +355,7 @@ test('inference changes the configuration fingerprint when source requirements c
   const direct = writeBuildConfig(suite.root, resolve({}, { ...options, capabilities: canvasProof }))
   const full = writeBuildConfig(suite.root, resolve({}, { ...options, capabilities: { ...canvasProof, features: ['runtime-analysis-v1'] } }))
   assert.notEqual(full.hash, direct.hash)
-  assert.equal(JSON.parse(fs.readFileSync(full.json)).inferred.runtime.mode, 'full')
+  assert.equal(JSON.parse(fs.readFileSync(full.json, 'utf8')).inferred.runtime.mode, 'full')
   assert.doesNotMatch(fs.readFileSync(full.cmake, 'utf8'), /CANVAS_ONLY "1"/)
 })
 

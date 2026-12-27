@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { loadChipCatalogFromDir, normalizeCustomTarget, renderQspiPanelHeader, renderBoardHeader, renderTargetCmake, writeCustomTarget } from '../src/boards/custom-target.mjs'
+import { customTargetExtension, loadChipCatalogFromDir, normalizeCustomTarget, renderQspiPanelHeader, renderBoardHeader, renderTargetCmake, writeCustomTarget } from '../src/boards/custom-target.mjs'
 import { resolveBoardSelection } from '../src/boards/resolve.mjs'
 import { resolvePicotoolSelection, resolveUsbSerialPort } from '../src/boards/usb.mjs'
 import { createFixture } from './helpers/fixture.mjs'
@@ -252,6 +253,52 @@ test('a bare module composes with no peripherals at all', (t) => {
   assert.equal(selection.idfTarget, 'esp32s3')
 })
 
+test('GT911 bus speed and shared BOOT LED are explicit board wiring choices', () => {
+  const catalog = loadChipCatalogFromDir(fixtureDir)
+  const definition = JSON.parse(readFileSync(path.join(fixtureDir, 'rgb-panel-board.json'), 'utf8'))
+  const compose = () => normalizeCustomTarget(definition, catalog)
+  assert.doesNotMatch(renderBoardHeader(compose()), /GEA_BOARD_TOUCH_I2C_HZ/)
+  assert.doesNotMatch(renderTargetCmake(compose(), '/out'), /GEA_BUTTON_WS2812_PIN/)
+  definition.chips.touch.i2cHz = 100000
+  definition.chips.display.pins.data6 = 6
+  definition.controls = { launcherButton: { pin: 0, activeLevel: 0, sharedWs2812: true } }
+  assert.match(renderBoardHeader(compose()), /#define GEA_BOARD_TOUCH_I2C_HZ 100000/)
+  assert.match(renderTargetCmake(compose(), '/out'), /GEA_BUTTON_WS2812_PIN=0/)
+  definition.controls.launcherButton.activeLevel = 1
+  assert.throws(compose, /active-low/)
+  definition.controls.launcherButton.activeLevel = 0
+  definition.chips.touch.i2cHz = 400001
+  assert.throws(compose, /chips.touch.i2cHz/)
+})
+
+test('S3 driver-owned RGB scanout keeps whole bands and does not restart on every VSYNC', (t) => {
+  const definition = JSON.parse(readFileSync(path.join(fixtureDir, 'rgb-panel-board.json'), 'utf8'))
+  const catalog = loadChipCatalogFromDir(fixtureDir)
+  const compose = () => normalizeCustomTarget(definition, catalog)
+  const display = definition.chips.display
+  display.driverBounce = true
+  display.restartInVsync = false
+  display.bounceRows = 7
+  assert.throws(compose, /driverBounce/)
+  display.bounceRows = 8
+  display.restartInVsync = true
+  assert.throws(compose, /driverBounce/)
+  display.restartInVsync = false
+  definition.storage = { microSD: { interface: 'spi', exfat: true, pins: { sck: 11, mosi: 12, miso: 13, cs: 15 } } }
+  const cmake = renderTargetCmake(compose(), '/out')
+  assert.match(cmake, /GEA_RGB_IDF_POSITION=1/)
+  assert.match(cmake, /set\(GEA_CUSTOM_TARGET_EXFAT 1\)/)
+  const fixture = createFixture(t)
+  definition.mainTaskStackSize = 12288
+  const targetDefinition = path.join(fixture.root, 'board.json')
+  writeFileSync(targetDefinition, JSON.stringify(definition))
+  const board = { target: definition.id, targetDefinition }
+  const select = () => resolveBoardSelection({ boardName: 'rgb', targets, config: { rgb: board } })
+  assert.equal(select().mainTaskStackSize, 12288)
+  board.mainTaskStackSize = 16384
+  assert.equal(select().mainTaskStackSize, 16384)
+})
+
 test('a parallel RGB panel board composes with a GT911 and an I/O expander', (t) => {
   // The Waveshare 7" shape: no panel controller (the LCD peripheral scans a
   // PSRAM framebuffer out), touch reset and backlight on a CH422G, INT on a
@@ -478,6 +525,109 @@ test('the Waveshare ESP32-S31-Touch-LCD-4.3C composes on the esp32-s31 base: RGB
   assert.throws(() => normalizeCustomTarget({ ...definition, storage: { microSD: { ...definition.storage.microSD, pins: { ...definition.storage.microSD.pins, power: 62 } } } }, catalog), /storage\.microSD\.pins\.power must be an integer from 0 through 61/)
 })
 
+test('the VIEWE DesKnob composes on the esp32-s31 base: QSPI panel, codec on its own bus, LED ring, ADC battery', () => {
+  const repo = path.resolve(import.meta.dirname, '../..')
+  const catalog = loadChipCatalogFromDir(path.join(repo, 'core/packages/chips'))
+  const read = () => JSON.parse(readFileSync(path.join(repo, 'targets/targets/esp32-s31/viewe/desknob.json'), 'utf8'))
+  const compose = (change = () => {}) => {
+    const definition = read()
+    change(definition)
+    return normalizeCustomTarget(definition, catalog)
+  }
+  const header = renderBoardHeader(compose())
+  assert.match(header, /I2cBusConfig i2c\{ \.sda = GPIO_NUM_10, \.scl = GPIO_NUM_9 \}/)
+  assert.match(header, /#define GEA_BOARD_HAS_AUX_I2C 1/)
+  assert.match(header, /I2cBusConfig auxiliaryI2c\{ \.sda = GPIO_NUM_40, \.scl = GPIO_NUM_35 \}/)
+  assert.match(header, /\.controlSda = GPIO_NUM_40, \.controlScl = GPIO_NUM_35,\s+\.mclkUnused = true,\s+\.micGainDb = 24/)
+  assert.match(header, /AdcBatteryConfig battery\{ \.sense = GPIO_NUM_51, \.dividerMilli = 2500 \}/)
+  assert.match(header, /#define GEA_BOARD_MICROSD_4BIT 1/)
+  assert.match(header, /\.data1 = GPIO_NUM_21, \.data2 = GPIO_NUM_22, \.data3 = GPIO_NUM_23/)
+  assert.match(header, /DetentKnobConfig knob\{ \.clockwise = GPIO_NUM_2, \.counterClockwise = GPIO_NUM_3/)
+
+  const cmake = renderTargetCmake(compose(), '/out')
+  assert.match(cmake, /set\(GEA_CUSTOM_QSPI_PCLK_HZ 60000000\)/)
+  for (const define of [
+    'GEA_BOARD_BACKLIGHT_PIN=7',
+    'GEA_BOARD_BACKLIGHT_PWM_HZ=25000',
+    'GEA_EMBEDDED_DISPLAY_UPLOAD_BOTTOM_UP=1',
+    'GEA_BOARD_DISPLAY_TE_PULLUP=1',
+    'GEA_BUTTON_WS2812_PIN=61',
+    'GEA_BUTTON_WS2812_COUNT=12',
+    'GEA_BUTTON_WS2812_PUSH_PULL=1'
+  ]) assert.ok(cmake.includes(define), define)
+  for (const source of ['displays/gc9b72.cpp', 'touch/cst826.cpp', 'power/adc_battery.cpp', 'audio/es8311.cpp', 'input/detent_knob.cpp']) {
+    assert.ok(cmake.includes(source), source)
+  }
+
+  const upright = renderTargetCmake(compose((d) => { delete d.chips.display.rotation }), '/out')
+  assert.doesNotMatch(upright, /UPLOAD_BOTTOM_UP/)
+  assert.throws(() => compose((d) => { d.chips.display.rotation = 90 }), /rotation must be 0 or 180/)
+  assert.throws(() => compose((d) => { d.controls.launcherButton.sharedWs2812.drive = 'pull-down' }), /open-drain or push-pull/)
+  assert.throws(() => compose((d) => { d.controls.launcherButton.sharedWs2812.count = 65 }), /sharedWs2812\.count/)
+  assert.throws(() => compose((d) => { d.chips.audio.micGainDb = 43 }), /micGainDb/)
+  assert.throws(() => compose((d) => { d.chips.power.pins.sense = 61 }), /GPIO 61 is assigned to both/)
+  assert.throws(() => compose((d) => { d.chips.audio.i2c.sda = 10 }), /GPIO 10 is assigned to both/)
+  assert.throws(() => compose((d) => { delete d.storage.microSD.pins.data3 }), /data3/)
+
+  assert.match(header, /#define GEA_BOARD_HAS_USB_DEVICE 1/)
+  assert.match(renderBoardHeader(compose((d) => { delete d.usb })), /#define GEA_BOARD_HAS_USB_DEVICE 0/)
+  assert.throws(() => compose((d) => { d.usb.device = 'full-speed' }), /usb\.device/)
+})
+
+test('the ESP-Mosaico composes on the esp32-s31 base and brings its own code as an extension', (t) => {
+  const repo = path.resolve(import.meta.dirname, '../..')
+  const catalog = loadChipCatalogFromDir(path.join(repo, 'core/packages/chips'))
+  const definitionPath = path.join(repo, 'targets/targets/esp32-s31/espressif/mosaico.json')
+  const read = () => JSON.parse(readFileSync(definitionPath, 'utf8'))
+  const compose = (change = () => {}) => {
+    const definition = read()
+    change(definition)
+    return normalizeCustomTarget(definition, catalog)
+  }
+  const extension = path.join(path.dirname(definitionPath), 'mosaico')
+  assert.equal(customTargetExtension(definitionPath, read()), extension)
+  assert.equal(customTargetExtension(definitionPath, { ...read(), extension: undefined }), '')
+  assert.throws(() => customTargetExtension(definitionPath, { extension: 'no-such-folder' }), /extension folder was not found/)
+  assert.throws(() => compose((d) => { d.extension = '../other-board' }), /extension must name a folder beside the definition/)
+
+  const cmake = renderTargetCmake(compose(), '/out', new Set(), extension)
+  assert.ok(cmake.includes(`set(GEA_CUSTOM_TARGET_EXTENSION_DIR "${extension}")`))
+  assert.match(cmake, /set\(GEA_CUSTOM_QSPI_PCLK_HZ 80000000\)/)
+  assert.match(cmake, /set\(GEA_CUSTOM_TARGET_CSS_DEVICE_PIXEL_RATIO "1\.5"\)/)
+  for (const define of [
+    'GEA_BOARD_TOUCH_CST9220=1',
+    'GEA_BOARD_BMI270_I2C_ADDRESS=105',
+    'GEA_BOARD_ES8311_I2C_ADDRESS=25',
+    'GEA_EMBEDDED_DISPLAY_CORNER_RADIUS=77'
+  ]) assert.ok(cmake.includes(define), define)
+  for (const source of ['displays/co5300.cpp', 'touch/cst9217.cpp', 'imu/bmi270.cpp', 'audio/es8311.cpp', 'power_absent.cpp']) {
+    assert.ok(cmake.includes(source), source)
+  }
+  // A definition with no extension names none, and its board.h stands alone.
+  assert.match(renderTargetCmake(compose(), '/out'), /set\(GEA_CUSTOM_TARGET_EXTENSION_DIR ""\)/)
+  assert.doesNotMatch(renderBoardHeader(compose()), /board_extension\.h/)
+  assert.throws(() => compose((d) => { d.chips.touch.variant = 'cst816' }), /variant 'cst816' is not known/)
+  assert.throws(() => compose((d) => { d.chips.display.devicePixelRatio = 9 }), /devicePixelRatio/)
+  assert.throws(() => compose((d) => { d.chips.imu.address = 200 }), /chips\.imu\.address/)
+
+  const outDir = mkdtempSync(path.join(os.tmpdir(), 'gea-mosaico-target-'))
+  t.after(() => rmSync(outDir, { recursive: true, force: true }))
+  const written = writeCustomTarget({ definitionPath, outDir, catalog })
+  assert.equal(written.extensionDir, extension)
+  const header = readFileSync(written.headerPath, 'utf8')
+  assert.match(header, /I2cBusConfig i2c\{ \.sda = GPIO_NUM_56, \.scl = GPIO_NUM_3 \}/)
+  assert.match(header, /LauncherButtonConfig launcherButton\{ \.pin = GPIO_NUM_7, \.activeLevel = 0 \}/)
+  assert.match(header, /\}  \/\/ namespace gea::platform::board\n[\s\S]*#include "board_extension\.h"/)
+
+  // The registry entry builds the base project with this definition, and keeps
+  // how the board is flashed.
+  const registry = JSON.parse(readFileSync(path.join(repo, 'targets/targets.json'), 'utf8'))['esp32-s31-espressif-mosaico']
+  assert.equal(registry.targetPath, 'targets/esp32-s31/base')
+  assert.equal(registry.definition, 'targets/esp32-s31/espressif/mosaico.json')
+  assert.equal(registry.manualBoot, true)
+  assert.equal(registry.usbAppUpdate, 'geadev-ota')
+})
+
 test('a composed target shipped by @geastack/targets needs no per-project definition', () => {
   // The whole point of promoting a composed board into the targets package: an
   // alias names the target and nothing else, and every project resolves it the
@@ -680,4 +830,31 @@ test('the Waveshare ESP32-P4 knob drives its plain-ESP32 radio through esp-extco
   const cmake = renderTargetCmake(target, '/out')
   assert.match(cmake, /set\(GEA_CUSTOM_TARGET_HAS_EXTCONN_WIRELESS 1\)/)
   assert.match(cmake, /chip_bindings\/rtc\/pcf85063\.cpp/)
+})
+
+test('Viewe WBA sequences JD9165 power rails and uses a separate PWM backlight', () => {
+  const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..')
+  const catalog = loadChipCatalogFromDir(path.join(repo, 'core/packages/chips'))
+  const definition = JSON.parse(readFileSync(path.join(repo, 'targets/targets/esp32-p4/viewe/uep4s070h1024v600c-wba.json'), 'utf8'))
+  const target = normalizeCustomTarget(definition, catalog)
+  const header = renderBoardHeader(target)
+  assert.match(header, /GPIO_NUM_4, 30 \},\s*\{ GPIO_NUM_5, 0 \}/)
+  assert.match(header, /\.backlight = GPIO_NUM_23/)
+  assert.match(renderTargetCmake(target, '/include'), /GEA_I2S_AMP_ENABLE_PIN=31/)
+  // Its core supply cannot hold the P4's 360 MHz.
+  assert.match(renderTargetCmake(target, '/include'), /GEA_P4_CPU_MHZ=320\n/)
+  assert.doesNotMatch(renderTargetCmake(normalizeCustomTarget({ ...definition, cpuFreq: undefined }, catalog), '/include'), /GEA_P4_CPU_MHZ/)
+  assert.throws(() => normalizeCustomTarget({ ...definition, cpuFreq: 300 }, catalog), /cpuFreq must be 320/)
+  assert.throws(() => normalizeCustomTarget({ ...definition, chipRevision: 3 }, catalog), /cpuFreq is only meaningful/)
+  assert.deepEqual(target.chips.display.initCommands.slice(-2), [
+    { command: 17, data: [], delayMs: 120 },
+    { command: 41, data: [], delayMs: 20 }
+  ])
+  definition.chips.display.powerSequence[0].pin = 23
+  assert.throws(() => normalizeCustomTarget(definition, catalog), /23/)
+  definition.chips.display.powerSequence = []
+  delete definition.chips.display.pins.backlight
+  const withoutRails = renderBoardHeader(normalizeCustomTarget(definition, catalog))
+  assert.doesNotMatch(withoutRails, /GEA_DSI_POWER_SEQUENCE/)
+  assert.match(withoutRails, /\.backlight = GPIO_NUM_NC/)
 })

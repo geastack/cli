@@ -11,6 +11,10 @@ import { formatCommand } from '../src/run.mjs'
 import { onPath } from '../src/toolchain.mjs'
 import { capture, cliRoot, createFakeToolchain, createFixture, readJson, scriptedPrompt, writeExecutable, writeJson } from './helpers/fixture.mjs'
 
+function hasExitCode(error, code) {
+  return error.exitCode === code
+}
+
 // Printed commands are shell-quoted by the CLI (formatCommand), so a host path
 // with backslashes is quoted where a POSIX one is not. Paths handed to CMake
 // carry forward slashes on every host.
@@ -169,14 +173,14 @@ test('chips catalog can compose and edit an app-local custom board', async (t) =
       '--set', 'ft3168.pins.reset=12',
       '--set', 'ft3168.pins.interrupt=38'
     ], { ...capture().io, cwd: fixture.appDir }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /GPIO 12 is assigned/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /GPIO 12 is assigned/.test(error.message)
   )
   definition = readJson(definitionPath)
   assert.equal(definition.chips.touch, undefined)
 
   await assert.rejects(
     runGea(['chips', 'add', 'rm690b0', '--board', 'my-board'], { ...capture().io, cwd: fixture.appDir }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.targetUnavailable
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.targetUnavailable)
   )
 })
 
@@ -235,7 +239,7 @@ test('build configures and builds the app in its own ESP-IDF build directory', a
     '-DGEA_EMBEDDED_APP_GEATSC_PLUGINS=',
     '-DGEA_EMBEDDED_CAPABILITY_NETWORK=1', '-DGEA_EMBEDDED_CAPABILITY_BLE=0', '-DGEA_EMBEDDED_CAPABILITY_AUDIO=1',
     '-DGEA_EMBEDDED_CAPABILITY_WEBSOCKET=0',
-    '-DGEA_EMBEDDED_CAPABILITY_CAMERA=0', '-DGEA_EMBEDDED_CAPABILITY_RTC=0', '-DGEA_EMBEDDED_CAPABILITY_H264=1', 'reconfigure'
+    '-DGEA_EMBEDDED_CAPABILITY_CAMERA=0', '-DGEA_EMBEDDED_CAPABILITY_DEVICE_IO=1', '-DGEA_EMBEDDED_CAPABILITY_RTC=0', '-DGEA_EMBEDDED_CAPABILITY_H264=1', 'reconfigure'
   ])
   assert.match(dry.out, new RegExp(`^${escapeRegex(configureHead)} -DGEA_BUILD_CONFIG_HASH=[a-f0-9]{64} ${escapeRegex(configureTail)}$`, 'm'))
   assert.match(dry.out, new RegExp(`^${escapeRegex(formatCommand(['cmake', '--build', binaryDir, '--parallel', '8']))}$`, 'm'))
@@ -277,7 +281,7 @@ test('--board can be omitted when exactly one board is registered', async (t) =>
   // The fixture home registers amoled and amoled-wifi, so the choice is ambiguous.
   await assert.rejects(
     gea(['build', '--dry-run'], fixture),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /amoled, amoled-wifi/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /amoled, amoled-wifi/.test(error.message)
   )
 
   const single = path.join(fixture.root, 'one-board.json')
@@ -294,7 +298,7 @@ test('a bare `gea build` only means macOS for an app with no board to pick', asy
   installFakeApple(fixture.appDir)
   await assert.rejects(
     gea(['build', '--dry-run'], fixture),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /amoled, amoled-wifi/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /amoled, amoled-wifi/.test(error.message)
   )
 
   // --target macos is how such an app asks for the Mac build, on any host.
@@ -327,7 +331,7 @@ test('a bare `gea build` only means macOS for an app with no board to pick', asy
     // Off a Mac the same app has no default target at all.
     await assert.rejects(
       gea(['build', '--dry-run'], fixture, { cwd: macOnly }),
-      (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /--target macos/.test(error.message)
+      (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /--target macos/.test(error.message)
     )
   }
 })
@@ -347,7 +351,7 @@ test('`gea build --target ios` runs the iOS target script from @geastack/apple',
   // install it rather than handed a path inside somebody else's node_modules.
   await assert.rejects(
     gea(['build', '--target', 'ios', '--dry-run'], fixture, { cwd: iosApp }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.missingDependency && /@geastack\/apple is not installed/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.missingDependency) && /@geastack\/apple is not installed/.test(error.message)
   )
 
   // An explicit override belongs to this command's environment, just as the
@@ -373,7 +377,7 @@ test('`gea build --target ios` runs the iOS target script from @geastack/apple',
   assert.match(device.out, new RegExp(`${escapeRegex(iosScript)} phone device$`, 'm'))
   await assert.rejects(
     gea(['build', '--target', 'ios', '--mode', 'watch', '--dry-run'], fixture, { cwd: iosApp }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /--mode watch/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /--mode watch/.test(error.message)
   )
 
   // `gea run --target ios` is the same script without the skip-launch switch.
@@ -387,12 +391,12 @@ test('`gea build --target ios` runs the iOS target script from @geastack/apple',
   // is the user's choice, so the command names the target it needs.
   await assert.rejects(
     gea(['build', '--dry-run'], fixture, { cwd: iosApp }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /--target ios/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /--target ios/.test(error.message)
   )
   // An app that does not declare the target is refused the same way as macOS.
   await assert.rejects(
     gea(['build', '--target', 'ios', '--dry-run'], fixture, { cwd: path.join(fixture.root, 'apps/web-only') }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /does not declare gea.targets.ios/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /does not declare gea.targets.ios/.test(error.message)
   )
 })
 
@@ -409,7 +413,7 @@ test('`gea build --target watchos` runs the watchOS target script from @geastack
 
   await assert.rejects(
     gea(['build', '--target', 'watchos', '--dry-run'], fixture, { cwd: watchApp }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.missingDependency && /targets watchOS but @geastack\/apple is not installed/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.missingDependency) && /targets watchOS but @geastack\/apple is not installed/.test(error.message)
   )
   installFakeApple(watchApp)
 
@@ -423,7 +427,7 @@ test('`gea build --target watchos` runs the watchOS target script from @geastack
   assert.match(device.out, new RegExp(`${escapeRegex(watchScript)} wrist device$`, 'm'))
   await assert.rejects(
     gea(['build', '--target', 'watchos', '--mode', 'phone', '--dry-run'], fixture, { cwd: watchApp }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /--mode phone is not a valid destination for watchOS/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /--mode phone is not a valid destination for watchOS/.test(error.message)
   )
   const run = await gea(['run', '--target', 'watchos', '--dry-run'], fixture, { cwd: watchApp })
   assert.equal(run.code, 0, run.err)
@@ -434,11 +438,11 @@ test('`gea build --target watchos` runs the watchOS target script from @geastack
   // A watch-only app has no host default either.
   await assert.rejects(
     gea(['build', '--dry-run'], fixture, { cwd: watchApp }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /--target watchos/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /--target watchos/.test(error.message)
   )
   await assert.rejects(
     gea(['build', '--target', 'watchos', '--dry-run'], fixture, { cwd: path.join(fixture.root, 'apps/web-only') }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /does not declare gea.targets.watchos/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /does not declare gea.targets.watchos/.test(error.message)
   )
 })
 
@@ -457,7 +461,7 @@ test('`gea build --target windows` runs the Windows target script from @geastack
   // Compiler plugins the app depends on are handed to the build.
   await assert.rejects(
     gea(['build', '--target', 'windows', '--dry-run'], fixture, { cwd: path.join(fixture.root, 'apps/web-only') }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /does not declare gea.targets.windows/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /does not declare gea.targets.windows/.test(error.message)
   )
 
   // An app with no board-driven target and no other desktop target: on a
@@ -479,7 +483,7 @@ test('`gea build --target windows` runs the Windows target script from @geastack
     // Off Windows the same app has no default target at all.
     await assert.rejects(
       gea(['build', '--dry-run'], fixture, { cwd: winOnly }),
-      (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /--target windows/.test(error.message)
+      (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /--target windows/.test(error.message)
     )
   }
 })
@@ -678,7 +682,7 @@ test('logs and screenshots pick WiFi when the board has an address, USB otherwis
   const hbm = await gea(['devctl', 'hbm', 'on', '--board', 'amoled-wifi', '--dry-run'], fixture)
   assert.match(hbm.out, /\[dry-run\] wifi device: 10\.0\.0\.5/)
 
-  await assert.rejects(gea(['logs', '--board', 'amoled', '--transport', 'ble'], fixture), (error) => error instanceof CliError && error.exitCode === ExitCode.usage)
+  await assert.rejects(gea(['logs', '--board', 'amoled', '--transport', 'ble'], fixture), (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage))
   await assert.rejects(gea(['logs'], fixture), /--board/)
 })
 
@@ -690,9 +694,12 @@ test('rp2350 boards build with the Pico SDK toolchain and flash a UF2', async (t
   // The cmake on the fixture PATH (cmake.exe on Windows).
   const configureHead = commandText(fixture.cmake, '-S', path.join(fixture.installed('targets'), 'targets', 'rp2350-tufty-2350'), '-B', buildDir,
     `-DGEA_BUILD_CONFIG_FILE=${path.join(buildDir, 'gea-build-config.cmake')}`, `-DGEA_BUILD_CONFIG_JSON=${path.join(buildDir, 'gea-build-config.json')}`)
-  const configureTail = commandText('-DGEA_EMBEDDED_APP_DEFINES=', '-DGEA_EMBEDDED_APP=watch', `-DGEA_EMBEDDED_APP_META=${fixture.appDir};index.tsx;gea`)
+  const configureTail = commandText(
+    '-DGEA_EMBEDDED_APP_DEFINES=', '-DGEA_EMBEDDED_APP=watch',
+    `-DGEA_EMBEDDED_APP_META=${fixture.appDir};index.tsx;gea`, '-DGEA_EMBEDDED_APP_GEATSC_PLUGINS='
+  )
   assert.match(dry.out, new RegExp(`^${configureHead} -DGEA_BUILD_CONFIG_HASH=[a-f0-9]{64} ${configureTail}$`, 'm'))
-  const config = JSON.parse(fs.readFileSync(path.join(fixture.appDir, '.gea/build/rp2350-tufty-2350/gea-build-config.json')))
+  const config = JSON.parse(fs.readFileSync(path.join(fixture.appDir, '.gea/build/rp2350-tufty-2350/gea-build-config.json'), 'utf8'))
   assert.equal(config.platform, 'rp2350')
   assert.equal(config.board, 'rp2350-tufty-2350')
   assert.match(dry.out, new RegExp(`^${commandText(fixture.cmake, '--build', buildDir, '--target', 'gea_rp2350_tufty_2350_app')}$`, 'm'))
@@ -789,19 +796,19 @@ test('build rejects invalid manifests, incompatible boards, and platform names',
 
   await assert.rejects(
     gea(['build', '--board', 'amoled', '--dry-run'], fixture, { cwd: fixture.badAppDir }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /gea.entry does not exist/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /gea.entry does not exist/.test(error.message)
   )
   await assert.rejects(
     gea(['build', '--board', 'amoled', '--dry-run'], fixture, { cwd: path.join(fixture.root, 'apps/web-only') }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.targetUnavailable
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.targetUnavailable)
   )
   await assert.rejects(
     gea(['ota', '--board', 'amoled', '--transport', 'serial'], fixture),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.usage && /transport/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.usage) && /transport/.test(error.message)
   )
   await assert.rejects(
     gea(['build', '--board', 'amoled', '--dry-run'], fixture, { env: { ...fixture.env, IDF_PATH: '', IDF_PYTHON_ENV_PATH: '', HOME: fixture.root } }),
-    (error) => error instanceof CliError && error.exitCode === ExitCode.missingDependency && /ESP-IDF/.test(error.message)
+    (error) => error instanceof CliError && hasExitCode(error, ExitCode.missingDependency) && /ESP-IDF/.test(error.message)
   )
 })
 
@@ -834,12 +841,12 @@ test('doctor requires npm packages while platform tools are optional', async (t)
 
   assert.equal(code, 0)
   assert.equal(result.ok, true)
-  assert.equal(result.checks.find((check) => check.name === '@geastack/targets').ok, true)
-  assert.equal(result.checks.find((check) => check.name === 'ESP-IDF v6.0.2').ok, true)
-  assert.equal(result.checks.find((check) => check.name === 'ESP-IDF python env').ok, true)
-  assert.equal(result.checks.find((check) => check.name === 'ninja').ok, true)
-  assert.equal(result.checks.find((check) => check.name === 'ccache').ok, onPath('ccache', { PATH: `${tools.bin}${path.delimiter}${fixture.env.PATH}` }))
-  assert.equal(result.checks.find((check) => check.name === 'ccache').required, false)
+  assert.equal(result.checks.find(check => check.name === '@geastack/targets').ok, true)
+  assert.equal(result.checks.find(check => check.name === 'ESP-IDF v6.0.2').ok, true)
+  assert.equal(result.checks.find(check => check.name === 'ESP-IDF python env').ok, true)
+  assert.equal(result.checks.find(check => check.name === 'ninja').ok, true)
+  assert.equal(result.checks.find(check => check.name === 'ccache').ok, onPath('ccache', { PATH: `${tools.bin}${path.delimiter}${fixture.env.PATH}` }))
+  assert.equal(result.checks.find(check => check.name === 'ccache').required, false)
 })
 
 test('doctor fails closed for invalid board configuration', async (t) => {
@@ -1018,10 +1025,45 @@ test('a board that is not plugged in is registered without a serial', async (t) 
   assert.deepEqual(boards.later.transports, {})
 })
 
+test('setup does not call a board ready when no app targets it', async (t) => {
+  const fixture = createFixture(t)
+  const packagePath = path.join(fixture.appDir, 'package.json')
+  const packageJson = readJson(packagePath)
+  packageJson.gea.targets.esp32 = false
+  writeJson(packagePath, packageJson)
+  const out = capture()
+  const prompt = scriptedPrompt(['1', 'waveshare-amoled-206', 'desk-amoled', 'n', '', 'y', 'n'])
+  const code = await runGea(['setup', '--dry-run'], {
+    ...out.io,
+    prompt,
+    cwd: fixture.appDir,
+    env: { ...fixture.env, GEA_SERIAL_DEVICES: '' }
+  })
+
+  const text = out.out.join('\n')
+  assert.equal(code, 0, out.err.join('\n'))
+  assert.match(text, /No app in .* targets 'desk-amoled' yet/)
+  assert.doesNotMatch(text, /Ready: gea flash/)
+  assert.match(text, /Board saved, but not ready to flash yet\. See the note above\./)
+  assert.equal(readJson(path.join(fixture.root, '.geastack/boards.json'))['desk-amoled'].target, 'esp32-s3-touch-amoled-2.06')
+})
+
 test('setup with no terminal and nothing to configure names the flags instead of crashing', async (t) => {
   const fixture = createFixture(t)
   await assert.rejects(
     gea(['setup'], fixture, { stdin: { isTTY: false } }),
     /needs a terminal.*--board <alias>, --target <id> or --esp-idf/
   )
+})
+
+test('read-flash uses the selected serial-less bridge even with another USB board attached', async (t) => {
+  const fixture = createFixture(t)
+  const port = 'rfc2217://localhost:2217'
+  writeJson(path.join(fixture.root, '.geastack', 'boards.json'), {
+    bridge: { target: 'esp32-s3-touch-amoled-2.06', adapter: 'esp32-idf', transports: { usbSerial: { port } } }
+  })
+  const result = await gea(['devctl', 'read-flash', '0', '256', 'header.bin', '--board', 'bridge'], fixture)
+  assert.equal(result.code, 0, result.err)
+  const read = fixture.calls().find(line => line.includes('read-flash'))
+  assert.ok(read?.includes(`-p ${port} `), read)
 })
