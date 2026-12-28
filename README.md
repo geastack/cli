@@ -8,6 +8,8 @@ keeping target-specific build logic behind stable backend contracts.
 
 ## Commands
 
+See the [experimental InkApp target](docs/inkapp.md) to build and run a Gea app for the XTEINK X4 Pro.
+
 ```sh
 npm install --global @geastack/cli
 gea create my-panel
