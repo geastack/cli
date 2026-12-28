@@ -18,6 +18,7 @@
   "exports": {
     ".": "./src/gea.mjs",
     "./create": "./src/create-geastack.mjs",
+    "./device": "./src/device.mjs",
     "./errors": "./src/errors.mjs",
     "./package.json": "./package.json"
   },
@@ -51,6 +52,7 @@
     "@geastack/windows": "^0.1.17"
   },
   "scripts": {
+    "ci:test": "npm run check && node scripts/check-unit.mjs",
     "check": "node --check bin/gea.mjs && node --check bin/create-geastack.mjs && find src test packages -name '*.mjs' -print0 | xargs -0 -n1 node --check",
     "test": "node --test"
   },
