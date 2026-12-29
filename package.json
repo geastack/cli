@@ -1,6 +1,6 @@
 {
   "name": "@geastack/cli",
-  "version": "0.1.152",
+  "version": "0.1.153",
   "description": "Command-line front door for GeaStack apps, targets, and local toolchains.",
   "license": "Apache-2.0",
   "repository": {
@@ -39,7 +39,7 @@
   "dependencies": {
     "@clack/prompts": "^1.8.0",
     "@geastack/simulator": "^0.1.25",
-    "@geastack/targets": "^0.2.28",
+    "@geastack/targets": "^0.2.37",
     "luaparse": "^0.3.1",
     "opentype.js": "2.0.2",
     "picocolors": "^1.1.1",
