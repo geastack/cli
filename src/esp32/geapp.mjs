@@ -17,6 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import { compactXtensaSymbols, prepareXtensaObject } from './xtensa-geapp.mjs'
 import { cliBin } from '../context.mjs'
 import { CliError, ExitCode, fail } from '../errors.mjs'
 import { programEntryName, manifestVersion, readGeapp, writeGeapp } from '../geapp-package.mjs'
@@ -902,36 +903,63 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
   const exportsList = source.exportsFile
   if (!existsSync(exportsList)) fail(`Home has no export list (${exportsList}); rebuild Home.`, ExitCode.missingDependency)
   const exported = new Set(readFileSync(exportsList, 'utf8').split('\n').map((line) => line.trim()).filter(Boolean))
+  // Keep old SDKs on their original link path. The symbol-ID loader also
+  // supports resolving shared runtime aliases by their individual IDs.
+  const symbolIds = isXtensa(home.compiler) && exported.has('geapp_find_export_id_v1')
+  const shareRuntime = env.GEA_GEAPP_SHARED_RUNTIME === undefined
+    ? symbolIds
+    : isXtensa(home.compiler) && env.GEA_GEAPP_SHARED_RUNTIME === '1'
 
   // No -specs: picolibc's specs bring its startup files, libraries and linker
   // script, all of which belong to Home.
   const linkFlags = crtFlags.filter((flag) => !flag.startsWith('-specs='))
-  const toolchain = { archive: path.join(objectDir, 'toolchain', 'libgeapp-toolchain.a'), members: new Map(), instantiations: new Set(), instantiated: new Set() }
+  const programObjects = [...objects, ...components.objects]
+  const linkCopies = []
   let imports
   let missing
-  for (let round = 0; ; round++) {
-    log(round ? `linking program.so again with ${toolchain.members.size} toolchain member(s)` : 'linking program.so')
-    const archives = [...components.archives, ...(toolchain.members.size ? [toolchain.archive] : [])]
-    await run(home.compiler, [
-      ...linkFlags, '-shared', '-nostdlib', '-fPIC',
-      '-Wl,--eh-frame-hdr', '-Wl,--hash-style=sysv', '-Wl,-z,noexecstack',
-      // Xtensa: code alone in the executable segment, so the loader can tell
-      // the addresses it must move to the instruction bus from data addresses.
-      ...(isXtensa(home.compiler) ? xtensaProgramLinkFlags(home.compiler, objectDir) : ['-Wl,--no-relax']),
-      // A toolchain member is linked whole; what of it the program does not
-      // reach (and what that would import) is dropped.
-      ...(toolchain.members.size ? ['-Wl,--gc-sections'] : []),
-      '-o', so, crtBegin, ...objects, ...components.objects,
-      // A component's symbols stay inside the program (--exclude-libs): Home
-      // never calls them, and a preemptible symbol would route its hand-written
-      // tail jumps (`j other_kernel`) through a PLT stub out of their reach.
-      ...(archives.length ? [`-Wl,--exclude-libs,${archives.map((file) => path.basename(file)).join(':')}`, '-Wl,--start-group', ...archives, '-Wl,--end-group'] : []),
-      crtEnd
-    ], { env, label: 'link' })
-    imports = programImports(readelf, so)
-    missing = [...imports].filter((name) => !exported.has(name) && !LOADER_PROVIDED.has(name)).sort()
-    if (!missing.length || round >= 8) break
-    if (!await addToolchainMembers({ home, crtFlags, flagsFile, missing, toolchain, objectDir, env, log, stderr })) break
+  try {
+    if (shareRuntime) {
+      const { PROGRAM_HOOK_NAMES, PROGRAM_HOOK_PREFIXES } = await import(pathToFileURL(path.join(crtDir, 'home-exports.mjs')).href)
+      const visible = new Set([...PROGRAM_HOOK_NAMES, 'gea_program_release_globals'])
+      for (const [index, file] of programObjects.entries()) {
+        const buf = readFileSync(file)
+        if (!prepareXtensaObject(buf, exported, visible, PROGRAM_HOOK_PREFIXES)) continue
+        const copy = path.join(objectDir, `program-${index}.o`)
+        writeFileSync(copy, buf)
+        linkCopies.push(copy)
+        programObjects[index] = copy
+      }
+      const versionFile = path.join(objectDir, 'program.exports')
+      writeFileSync(versionFile, `{ global:\n${[...visible].map((name) => `  "${name}";`).join('\n')}\nlocal: *; };\n`)
+      linkFlags.push('-Wl,--gc-sections', `-Wl,--version-script=${versionFile}`)
+    }
+    const toolchain = { archive: path.join(objectDir, 'toolchain', 'libgeapp-toolchain.a'), members: new Map(), instantiations: new Set(), instantiated: new Set() }
+    for (let round = 0; ; round++) {
+      log(round ? `linking program.so again with ${toolchain.members.size} toolchain member(s)` : 'linking program.so')
+      const archives = [...components.archives, ...(toolchain.members.size ? [toolchain.archive] : [])]
+      await run(home.compiler, [
+        ...linkFlags, '-shared', '-nostdlib', '-fPIC',
+        '-Wl,--eh-frame-hdr', '-Wl,--hash-style=sysv', '-Wl,-z,noexecstack',
+        // Xtensa: code alone in the executable segment, so the loader can tell
+        // the addresses it must move to the instruction bus from data addresses.
+        ...(isXtensa(home.compiler) ? xtensaProgramLinkFlags(home.compiler, objectDir) : ['-Wl,--no-relax']),
+        // A toolchain member is linked whole; what of it the program does not
+        // reach (and what that would import) is dropped.
+        ...(toolchain.members.size ? ['-Wl,--gc-sections'] : []),
+        '-o', so, crtBegin, ...programObjects,
+        // A component's symbols stay inside the program (--exclude-libs): Home
+        // never calls them, and a preemptible symbol would route its hand-written
+        // tail jumps (`j other_kernel`) through a PLT stub out of their reach.
+        ...(archives.length ? [`-Wl,--exclude-libs,${archives.map((file) => path.basename(file)).join(':')}`, '-Wl,--start-group', ...archives, '-Wl,--end-group'] : []),
+        crtEnd
+      ], { env, label: 'link' })
+      imports = programImports(readelf, so)
+      missing = [...imports].filter((name) => !exported.has(name) && !LOADER_PROVIDED.has(name)).sort()
+      if (!missing.length || round >= 8) break
+      if (!await addToolchainMembers({ home, crtFlags, flagsFile, missing, toolchain, objectDir, env, log, stderr })) break
+    }
+  } finally {
+    for (const copy of linkCopies) rmSync(copy, { force: true })
   }
 
   if (isXtensa(home.compiler)) {
@@ -944,7 +972,10 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
   // Debug info stays in the unstripped copy beside the objects (for addr2line
   // against a crash); the board gets the loadable image and its dynamic symbols.
   copyFileSync(so, path.join(objectDir, 'program.debug.so'))
-  await run(home.compiler.replace(/g\+\+(\.exe)?$/, 'strip$1'), ['--strip-all', so], { env, label: 'strip' })
+  // Xtensa's strip keeps linker property and literal records by default.
+  // These non-allocated sections are only needed in program.debug.so.
+  const stripFlags = shareRuntime ? ['-R', '.xt.prop', '-R', '.xt.lit'] : []
+  await run(home.compiler.replace(/g\+\+(\.exe)?$/, 'strip$1'), ['--strip-all', ...stripFlags, so], { env, label: 'strip' })
 
   if (missing.length) {
     stderr(`[geapp] ${app.id} imports ${missing.length} symbol(s) Home does not export:`)
@@ -982,6 +1013,16 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
   }
   const imageBytes = programImageBytes(programHeaders)
   if (!imageBytes) fail(`${app.id}: the linked program has no loadable segment (${so}).`, ExitCode.buildFailed)
+  // A compact image uses the same mapped span. Finish ELF and ABI checks
+  // first and keep old SDKs on standard ELF, including old Home firmware.
+  if (symbolIds) {
+    const original = readFileSync(so)
+    const compact = compactXtensaSymbols(original, dwarfAbi.fnv1a64, exported.has('geapp_find_export_id_v2'), exported.has('geapp_find_export_id_v3'))
+    if (compact !== original) {
+      writeFileSync(so, compact)
+      log(`compact loader metadata saved ${original.length - compact.length} bytes`)
+    }
+  }
   const manifest = {
     id: app.id,
     name: app.name || app.id,

@@ -193,6 +193,8 @@ effective build choices unchanged.
 | display.framebufferStream | independent or continuous |
 | display.presentStream | independent or continuous |
 | display.flushPoolBytes | non-negative integer |
+| memory.vectorLoops | flash (default) or ram; ESP32. `ram` places the bodies of the compiler's vector loops in the chip's own RAM, so they are not fetched through the instruction cache. Costs that much internal RAM (25 KB for some 100 loops) |
+| memory.uiState | ram (default) or psram; ESP32. `psram` moves the UI engine's own state and caches to external RAM, leaving the chip's to the app. Needs `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y` in the app's sdkconfig |
 | diagnostics.performanceCounters | boolean; master performance instrumentation switch |
 | diagnostics.frameTiming | boolean; scheduler lightweight timing instrumentation |
 | services.wifi | auto or disabled; disabled conflicts with reachable network APIs |

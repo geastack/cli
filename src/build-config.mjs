@@ -36,6 +36,11 @@ export const buildOptions = {
   'display.framebufferStream': { values: ['independent', 'continuous'], macro: 'GEA_EMBEDDED_DISPLAY_CO5300_FRAMEBUFFER_CS_HELD_STREAM', encode: v => Number(v === 'continuous') },
   'display.presentStream': { boardScoped: true, values: ['independent', 'continuous'], macro: 'GEA_EMBEDDED_DISPLAY_CO5300_PRESENT_CS_HELD_STREAM', encode: v => Number(v === 'continuous') },
   'display.flushPoolBytes': { type: 'integer', macro: 'GEA_EMBEDDED_DISPLAY_FLUSH_POOL_BYTES' },
+  // Where things live on a chip with little memory of its own. Vector loops in
+  // RAM are not fetched through the instruction cache; the UI's own state in
+  // external RAM leaves the chip's to the app.
+  'memory.vectorLoops': { values: ['flash', 'ram'], macro: 'GEA_LANES_ON_CHIP', encode: v => Number(v === 'ram') },
+  'memory.uiState': { values: ['ram', 'psram'], macro: 'GEA_EMBEDDED_UI_STATE_EXTERNAL', encode: v => Number(v === 'psram') },
   'diagnostics.performanceCounters': { type: 'boolean', macro: 'GEA_EMBEDDED_PERF' },
   'diagnostics.frameTiming': { type: 'boolean', macro: 'GEA_EMBEDDED_FRAME_SCHEDULER_PERF_LITE' },
   'services.wifi': { values: ['auto', 'disabled'], macro: 'GEA_EMBEDDED_WIFI_DISABLED', encode: v => v === 'disabled' ? 1 : undefined },

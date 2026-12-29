@@ -100,6 +100,14 @@ export async function runGea(argv, io = {}) {
 
   // Xbox is both a platform and a concrete built-in UWP target.
   const target = option(parsed, 'target', '')
+  if (target === 'inkapp' && command === 'setup') {
+    const { installPacker } = await import('./inkapp/setup.mjs')
+    return installPacker(stdout)
+  }
+  if (target === 'inkapp' && ['build', 'run', 'simulate'].includes(command)) {
+    const { buildInkApp } = await import('./inkapp/adapter.mjs')
+    return buildInkApp({ app: webApp(ctx, parsed, rest, cwd), parsed, cwd, env, stdout, run: command !== 'build' })
+  }
   if (command === 'prerender') {
     const app = resolveRequestedApp(ctx, parsed, rest)
     const { prerender } = await import('./prerender.mjs')
@@ -325,6 +333,9 @@ ${heading('Run on this machine (no board needed):')}
   gea prerender [app] --frames-dir DIR --end TIME  PNG sequence [--start TIME] [--fps N]
   gea simulate [app] [--port N]                  DOM emulator with HMR [--renderer dom|wasm] [--no-open] [--width W --height H --dpr D --zoom Z]
   gea dev [app] [--port N]                       real DOM + CSS dev server with HMR  (same as --target web)
+  gea run --target inkapp [app] [--no-open]      build and launch the local X4 Pro emulator
+  gea setup --target inkapp                       install the pinned XTOS packager (requires uv for builds)
+  gea build --target inkapp [app] [--out-dir d]  compile a static Gea UI to an X4 Pro .xtapp
   gea build --target web [app] [--out-dir d]     build the app as a real web app
 
 ${heading('Native desktop, mobile and watch apps (scripts ship in @geastack/apple, @geastack/windows and @geastack/pebble):')}

@@ -8,6 +8,8 @@ keeping target-specific build logic behind stable backend contracts.
 
 ## Commands
 
+See the [experimental InkApp target](docs/inkapp.md) to build and run a Gea app for the XTEINK X4 Pro.
+
 ```sh
 npm install --global @geastack/cli
 gea create my-panel
@@ -26,6 +28,22 @@ gea apps inspect --json
 
 The CLI needs Node.js 22 or later. `gea --help` prints the full command
 surface; `gea apps inspect --json` runs inside an app directory.
+
+## Run a Windows app with the CLI checkout
+
+To use this checkout for the global `gea` command, run `npm install --global .`
+from the CLI repository after installing its dependencies. With npm's default
+link settings, edits in this checkout take effect on the next invocation.
+
+Open PowerShell in an app with a Windows target and run
+
+```powershell
+Get-Command gea
+gea --version
+gea run --target windows
+```
+
+To switch back to the published CLI, run `npm install --global @geastack/cli`.
 
 ## Interactive Menu Map
 

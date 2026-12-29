@@ -28,7 +28,7 @@ const base = {
 }
 writeJson(path.join(targetsRoot, 'build-config.json'), {
   platforms: {
-    esp32: { supported: ['ui.styleStorage', 'ui.layoutCacheSlots', 'compiler.staticCssTapeMinChunk'], defaults: { ui: { styleStorage: 'inline' } } },
+    esp32: { supported: ['ui.styleStorage', 'ui.layoutCacheSlots', 'compiler.staticCssTapeMinChunk', 'memory.vectorLoops', 'memory.uiState'], defaults: { ui: { styleStorage: 'inline' } } },
     macos: { supported: ['compiler.allowAny'], defaults: { compiler: { allowAny: true } } }
   },
   boards: {
@@ -101,6 +101,20 @@ test('layout cache slots keep the engine default unless package.json sets them',
   const wider = resolve({ build: { ui: { layoutCacheSlots: 3 } } })
   assert.ok(wider.defines.includes('GEA_LAYOUT_MEMO_SLOTS=3'))
   assert.throws(() => resolve({ build: { ui: { layoutCacheSlots: 0 } } }), /must be/)
+})
+
+test('memory placement is a typed setting a board can turn back', () => {
+  const none = resolve({})
+  assert.ok(!none.defines.some(d => /^GEA_(LANES_ON_CHIP|EMBEDDED_UI_STATE_EXTERNAL)=/.test(d)))
+  const memory = { vectorLoops: 'ram', uiState: 'psram' }
+  const placed = resolve({ targets: { esp32: { build: { memory } } } })
+  assert.ok(placed.defines.includes('GEA_LANES_ON_CHIP=1'))
+  assert.ok(placed.defines.includes('GEA_EMBEDDED_UI_STATE_EXTERNAL=1'))
+  const back = resolve({ targets: { esp32: { build: { memory }, boards: { [board]: { build: { memory: { vectorLoops: 'flash' } } } } } } })
+  assert.ok(back.defines.includes('GEA_LANES_ON_CHIP=0'))
+  assert.ok(back.defines.includes('GEA_EMBEDDED_UI_STATE_EXTERNAL=1'))
+  assert.throws(() => resolve({ build: { memory: { vectorLoops: 'chip' } } }), /must be flash \| ram/)
+  assert.throws(() => resolve({ defines: { GEA_LANES_ON_CHIP: 1 }, build: { memory: { vectorLoops: 'ram' } } }), /conflicts/)
 })
 
 test('legacy define migration is explicit and duplicate authorities are errors', () => {
