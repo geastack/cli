@@ -30,7 +30,7 @@ export const appUsage = `Usage:
   gea app list    --board <alias>                                   the apps installed on the board
   gea app remove  --board <alias> <id>                              uninstall an app
   gea app sdk     --board <alias> [--out <file.geasdk>]             package the board's Home SDK, so others build apps without building Home
-  gea app build   --board <alias> <id> --sdk <file.geasdk>          build against an SDK package instead of a local Home build
+  gea app build   --board <alias> <id> --sdk <file.geasdk>          repeat --sdk for one program per chip in the same file
 
   gea app discover                                                  GeaOS Homes on this network (mDNS)
   --wifi            install, list and remove over Wi-Fi (the board's transports.ota.host, else found by mDNS)

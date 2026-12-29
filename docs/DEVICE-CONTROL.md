@@ -88,6 +88,7 @@ All of these need the USB transport.
 | `app` | the id of the app currently running |
 | `state` | the app's reported state |
 | `mem` | heap and PSRAM figures |
+| `about` | GeaOS release, firmware build ID, ABI, board and program target, including while an app is running |
 | `summary` | a combined status report |
 | `i2cscan` | addresses responding on the I2C bus |
 | `netdiag` | network task counters and the native Wi-Fi driver's diagnostic dump |
@@ -160,6 +161,7 @@ line beginning `GEADEV:`, with `GEADEV:OK <VERB> ...` on success and
 
 ```text
 GEADEV PING          -> GEADEV:PONG app=tilt-breakout ip=192.168.1.100 mac=...
+GEADEV ABOUT         -> GEADEV:ABOUT OK version=0.3.1 build=767939e16dbc abi=0bef12e56443446a board=esp32-s3-touch-amoled-2.06 target=esp32-xtensa-s3
 GEADEV BRIGHTNESS    -> GEADEV:OK BRIGHTNESS value=100
 GEADEV BRIGHTNESS 40 -> GEADEV:OK BRIGHTNESS value=40 readback=40
 GEADEV HBM on        -> GEADEV:OK HBM value=1 supported=1

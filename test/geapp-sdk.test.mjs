@@ -11,7 +11,7 @@ const src = path.resolve(here, '..', 'src')
 test('an SDK carries the headers under its include dirs, with no absolute paths', () => {
   const flags = ['-mlongcalls', `-I${path.join(src, 'esp32')}`, `-I${src}`, `-fmacro-prefix-map=${src}=.`, '-DX=1']
   const { bytes } = writeSdk({
-    sdk: { abi: 'abc', board: 'b', homeRoot: '/somewhere/home', keep: 'k.txt' },
+    sdk: { abi: 'abc', board: 'b', geaos: { version: '0.3.1', build: '761c200b7f7c' }, homeRoot: '/somewhere/home', keep: 'k.txt' },
     buildConfig: { a: 1 },
     exportsText: 'foo\nbar\n',
     compiler: '/opt/tools/xtensa-esp-elf/esp-15/xtensa-esp-elf/bin/xtensa-esp32s3-elf-g++',
@@ -20,6 +20,7 @@ test('an SDK carries the headers under its include dirs, with no absolute paths'
   })
   const { meta, files } = readSdk(bytes)
   assert.equal(meta.abi, 'abc')
+  assert.deepEqual(meta.sdk.geaos, { version: '0.3.1', build: '761c200b7f7c' })
   assert.equal(meta.sdk.homeRoot, '')
   assert.equal(meta.exports, 'foo\nbar\n')
   assert.equal(meta.compiler, 'xtensa-esp32s3-elf-g++')

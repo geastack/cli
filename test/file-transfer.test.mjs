@@ -3,6 +3,12 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { crc32 } from 'node:zlib'
 import { openBoard, verifyFileTransfer } from '@geastack/cli/device'
+import { pushCommitTimeoutMs } from '../src/device/serial.mjs'
+
+test('USB push allows a full flash write for a three-chip package', () => {
+  assert.equal(pushCommitTimeoutMs(2051177), 120000)
+  assert.equal(pushCommitTimeoutMs(5659023), 173000)
+})
 
 test('board selection requires an explicit alias', () => {
   assert.throws(() => openBoard(), /registered board alias/)

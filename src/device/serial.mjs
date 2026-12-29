@@ -338,6 +338,13 @@ export class SerialDevice {
 
 // ---- GEADEV verbs -----------------------------------------------------------
 
+// PUSH buffers the entire file in PSRAM before writing it to flash. On the
+// S3 LCD a 5.4 MiB package took over 120 s to commit. Budget 32 KiB/s for
+// the final write without extending the READY or per-window ACK timeouts.
+export function pushCommitTimeoutMs(bytes) {
+  return Math.max(120, Math.ceil(bytes / 32768)) * 1000
+}
+
 export const geadev = {
   ping: (d) => d.command('GEADEV PING', ['GEADEV:PONG']),
   app: async (d) => parseKeyValues(await d.command('GEADEV APP', ['GEADEV:APP'])).id || '',
@@ -563,9 +570,10 @@ export const geadev = {
   // taken and the host never gets further ahead of it than that window. Older
   // firmware gets the throttled bursts alone. A transfer that fails on the wire
   // is retried once after resyncing the console.
-  async pushFile(d, source, destination, { timeoutMs = 120000, base64 = false, stderr = () => {}, attempts = 2 } = {}) {
+  async pushFile(d, source, destination, { timeoutMs, base64 = false, stderr = () => {}, attempts = 2 } = {}) {
     const data = readFileSync(source)
     const crc = crc32(data)
+    timeoutMs ??= pushCommitTimeoutMs(data.length)
     for (let attempt = 1; ; attempt++) {
       try {
         return await pushAttempt(d, data, crc, destination, { timeoutMs, base64, stderr })
