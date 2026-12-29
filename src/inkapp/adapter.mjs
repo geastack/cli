@@ -6,6 +6,8 @@ import { flag, option } from '../args.mjs'
 import { fail, ExitCode } from '../errors.mjs'
 import { compileComponent } from './compile.mjs'
 import { layout } from './layout.mjs'
+import { linkModule, minifyLua, pruneRuntime } from './compact.mjs'
+import { renderScene } from './scene.mjs'
 import { renderLua } from './draw.mjs'
 import { packer } from './setup.mjs'
 
@@ -31,7 +33,8 @@ export async function buildInkApp({ app, parsed, cwd, env, stdout, run }) {
   if (app.targets.inkapp === false) fail('InkApp explicitly disabled by gea.targets.inkapp.', ExitCode.usage)
   if (!/^[\w.-]+$/.test(app.id) || app.runtime !== 'gea' || app.nativeSources.length)
     fail('InkApp needs a Gea app without native sources and a filesystem-safe id.', ExitCode.usage)
-  if (option(parsed, 'board')) fail('InkApp builds packages for stock firmware. Omit --board.', ExitCode.usage)
+  if (option(parsed, 'board'))
+    fail('InkApp builds packages for stock firmware. Omit --board.', ExitCode.usage)
   const out = path.resolve(cwd, option(parsed, 'out-dir', path.join(app.root, 'dist', 'inkapp')))
   const dir = path.join(out, 'source')
   const output = path.join(out, app.id + '.xtapp')
@@ -39,10 +42,6 @@ export async function buildInkApp({ app, parsed, cwd, env, stdout, run }) {
     stdout(`InkApp: ${app.entry} -> ${output}`)
     return 0
   }
-  if (!fs.existsSync(packer)) fail('Run gea setup --target inkapp first.', ExitCode.missingDependency)
-  const component = await compileComponent(app, out, env)
-  layout(component.tree, component.styles)
-  const code = await renderLua(component, fs.readFileSync(new URL('./runtime.lua', import.meta.url), 'utf8'))
   const manifest = {
     app_id: appId(app.id),
     display_name: app.name,
@@ -51,8 +50,8 @@ export async function buildInkApp({ app, parsed, cwd, env, stdout, run }) {
     api: '2.0',
     permissions: []
   }
-  fs.mkdirSync(dir, { recursive: true })
-  const names = fs.readdirSync(dir)
+  // Compilation writes the staged modules, so check ownership before it starts.
+  const names = fs.existsSync(dir) ? fs.readdirSync(dir) : []
   if (
     names.length &&
     (!names.includes('manifest.json') ||
@@ -60,9 +59,31 @@ export async function buildInkApp({ app, parsed, cwd, env, stdout, run }) {
   )
     fail('InkApp source output belongs to another app: ' + dir)
   for (const name of names) {
-    if (!['manifest.json', 'index.lua', 'icon.png'].includes(name)) fail('Unexpected file in InkApp source output: ' + name)
+    if (!['manifest.json', 'index.lua', 'icon.png'].includes(name))
+      fail('Unexpected file in InkApp source output: ' + name)
   }
-  fs.writeFileSync(path.join(dir, 'index.lua'), code)
+  if (!fs.existsSync(packer)) fail('Run gea setup --target inkapp first.', ExitCode.missingDependency)
+  const component = await compileComponent(app, out, env)
+  const runtime = fs.readFileSync(new URL('./runtime.lua', import.meta.url), 'utf8')
+  if (component.tree) layout(component.tree, component.styles)
+  const closedStyles = component.trees?.every(function closed(node) {
+    return !node.style && (!node.row || closed(node.row)) && (!node.children || node.children.every(closed))
+  })
+  const code = component.trees
+    ? renderScene({ ...component, trees: structuredClone(component.trees) }, runtime)
+    : await renderLua(component, runtime)
+  fs.mkdirSync(dir, { recursive: true })
+  // Keep the readable bundle next to view.lua, outside the XTAP source.
+  fs.writeFileSync(path.join(out, 'bundle.lua'), code)
+  const slots = component.trees ? new Map() : undefined
+  const lua = linkModule(component.lua, slots)
+  const linked = slots?.size
+    ? renderScene({ ...component, lua }, runtime, slots)
+    : code.replace(component.lua, () => lua)
+  fs.writeFileSync(
+    path.join(dir, 'index.lua'),
+    minifyLua(pruneRuntime(linked), !!component.trees, closedStyles)
+  )
   fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
   const icon = app.icons[128] ?? app.icons[256] ?? app.icons[64]
   const iconPath = path.join(dir, 'icon.png')

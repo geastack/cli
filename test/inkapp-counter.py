@@ -19,7 +19,7 @@ subprocess.run(["node", cli / "bin/gea.mjs", "build", "--target", "inkapp",
 ir = json.loads((out / "gea-ir.json").read_text())
 component, = ir["components"]
 module = (out / "view.lua").read_text()
-assert module in (out / "source/index.lua").read_text()
+assert module in (out / "bundle.lua").read_text()
 for method in component["reactiveState"]["methods"]:
     assert f'methods["{method["name"]}"] = function' in module
 for slot in component["template"]["slots"]:
