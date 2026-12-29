@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { parseInstallVolume, programImageBytes, programTargetKey, volumeFreeKb } from '../src/esp32/geapp.mjs'
+import { programTargetKey } from '../src/esp32/build.mjs'
+import { parseInstallVolume, programImageBytes, programMetadata, volumeFreeKb } from '../src/esp32/geapp.mjs'
 
 // `gea devctl apps volumes` prints one line per mounted volume; the install
 // goes to the board's marked target, never to a read-only card.
@@ -49,8 +50,20 @@ Program Headers:
   assert.equal(programImageBytes('no segments here'), 0)
 })
 
-test('the program entry follows the core Home is built for', () => {
-  assert.equal(programTargetKey('/x/riscv32-esp-elf/bin/riscv32-esp-elf-g++'), 'esp32-riscv32')
-  assert.equal(programTargetKey('/x/xtensa-esp-elf/bin/xtensa-esp32s3-elf-g++'), 'esp32-xtensa-s3')
-  assert.equal(programTargetKey('C:\\t\\xtensa-esp32s3-elf-g++.exe'.replace(/\\/g, '/')), 'esp32-xtensa-s3')
+test('each ESP-IDF chip has its own program, ABI record, footprint and build identity', () => {
+  const chips = ['esp32s3', 'esp32p4', 'esp32s31']
+  const programs = chips.map((chip, i) => ({
+    sdk: { targetKey: programTargetKey(chip), abi: 'abi' + i, geaos: { version: '0.3.' + i, build: String(i).repeat(12) } },
+    imageBytes: 1200 + i
+  }))
+  const metadata = programMetadata(programs)
+  assert.deepEqual(Object.keys(metadata.targets), ['esp32-xtensa-s3', 'esp32-riscv32-p4', 'esp32-riscv32-s31'])
+  assert.equal(metadata.abi, undefined)
+  for (const { sdk, imageBytes } of programs) {
+    assert.deepEqual(metadata.targets[sdk.targetKey], { abi: sdk.abi, geaos: sdk.geaos })
+    assert.equal(metadata.programBytes[sdk.targetKey], imageBytes)
+    const single = programMetadata([{ sdk, imageBytes }])
+    assert.deepEqual(single, { abi: sdk.abi, geaos: sdk.geaos, programBytes: { [sdk.targetKey]: imageBytes } })
+  }
+  assert.throws(() => programTargetKey('unknown'), /Unsupported GeaOS chip/)
 })

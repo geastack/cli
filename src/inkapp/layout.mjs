@@ -12,27 +12,36 @@ function pixels(value) {
     return Math.max(min, Math.min(ideal, max))
   }
   if (value === '0') return 0
-  const match = /^([\d.]+)(px|vw|vh)$/.exec(value)
+  const match = /^(-?[\d.]+)(px|vw|vh)$/.exec(value)
   if (!match || !Number.isFinite(Number(match[1]))) throw new Error('Unsupported InkApp length: ' + value)
   return Number(match[1]) * { px: 1, vw: width / 100, vh: height / 100 }[match[2]]
 }
 
-function rulesFor(styles) {
+function mediaMatches(rule) {
+  if (rule.params === '(monochrome)') return true
+  const dimension = /^\((min|max)-(width|height):\s*(\d+(?:\.\d+)?)px\)$/.exec(rule.params)
+  if (dimension) {
+    const size = dimension[2] === 'width' ? width : height
+    return dimension[1] === 'min' ? size >= +dimension[3] : size <= +dimension[3]
+  }
+  const ratio = /^\((min|max)-aspect-ratio:\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\)$/.exec(rule.params)
+  if (!ratio || !Number(ratio[3])) throw rule.error('Unsupported InkApp media query')
+  const threshold = Number(ratio[2]) / Number(ratio[3])
+  return ratio[1] === 'min' ? width / height >= threshold : width / height <= threshold
+}
+
+function rulesFor(styles, includeFonts = true) {
   const rules = []
   const fonts = new Map()
   function collect(parent) {
     for (const rule of parent.nodes) {
       if (rule.type === 'comment') continue
       if (rule.type === 'atrule' && rule.name === 'media') {
-        if (rule.params === '(monochrome)') collect(rule)
-        else {
-          const mq = /^\((min|max)-width:\s*(\d+)px\)$/.exec(rule.params)
-          if (!mq) throw rule.error('Unsupported InkApp media query')
-          if (mq[1] === 'min' ? width >= +mq[2] : width <= +mq[2]) collect(rule)
-        }
+        if (mediaMatches(rule)) collect(rule)
         continue
       }
       if (rule.type === 'atrule' && rule.name === 'font-face') {
+        if (!includeFonts) continue
         const family = rule.nodes.find((n) => n.prop === 'font-family')?.value
         const url = /^url\(['"]?([^'")]+)['"]?\)$/.exec(rule.nodes.find((n) => n.prop === 'src')?.value)
         const data = url && /^data:[^,]+;base64,(.+)$/.exec(url[1])
@@ -59,6 +68,63 @@ function ink(value) {
   if (/^(white|#fff|#ffffff)$/i.test(value)) return 0
   if (/^(black|#000|#000000)$/i.test(value)) return 15
   throw new Error('InkApp expects black or white in @media (monochrome), got ' + value)
+}
+
+export function gray(value) {
+  if (!/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(value)) return ink(value)
+  const hex = value.length === 4 ? value.slice(1).replace(/./g, '$&$&') : value.slice(1)
+  const [r, g, b] = hex.match(/../g).map((part) => parseInt(part, 16))
+  return Math.round(15 - (299 * r + 587 * g + 114 * b) / 17000)
+}
+
+// Resolve device media queries and units once. Keep the cascade in source
+// order because the active class set of a mounted component can change.
+export function sceneStyles(styles) {
+  const { rules } = rulesFor(styles, false)
+  return rules.map(({ names, style }) => {
+    const result = {}
+    for (const [prop, value] of Object.entries(style)) {
+      const key = prop.replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+      if (prop === 'font-family') continue // Dynamic labels use device fonts.
+      if (sceneLengths.has(key)) {
+        const viewport = /^(-?[\d.]+)(vw|vh)$/.exec(value)
+        result[key] = viewport ? {unit:viewport[2], scale:Number(viewport[1])/100} : pixels(value)
+      }
+      else if (/^(color|background-color|border-color)$/.test(prop)) result[key] = gray(value)
+      else if (prop === 'flex' && Number.isFinite(Number(value))) result.flex = Number(value)
+      else if (prop === 'opacity' && Number(value) >= 0 && Number(value) <= 1) result[key] = Number(value)
+      else if (prop === 'line-height' && Number.isFinite(Number(value))) result[key] = Number(value)
+      else if (sceneValues[prop]?.includes(value)) result[key] = value
+      else throw new Error(`Unsupported InkApp scene CSS: ${prop}: ${value}`)
+    }
+    return { names, style: result }
+  })
+}
+
+const edges = ['left', 'top', 'right', 'bottom']
+const sceneLengths = new Set([
+  ...edges,
+  ...edges.flatMap((side) => ['padding', 'margin'].map((name) => name + side[0].toUpperCase() + side.slice(1))),
+  'margin',
+  'padding',
+  'width',
+  'height',
+  'gap',
+  'borderWidth',
+  'borderRadius',
+  'fontSize'
+])
+
+const sceneValues = {
+  display: ['block', 'flex', 'none'],
+  position: ['static', 'relative', 'absolute'],
+  overflow: ['visible', 'scroll'],
+  'box-sizing': ['border-box'],
+  'border-style': ['solid', 'none'],
+  'flex-direction': ['row', 'column'],
+  'align-items': ['center', 'flex-start', 'flex-end', 'stretch'],
+  'justify-content': ['center', 'flex-start', 'flex-end', 'space-between', 'space-around', 'space-evenly'],
+  'text-align': ['left', 'center', 'right']
 }
 
 export function layout(tree, styles) {

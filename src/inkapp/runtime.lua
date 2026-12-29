@@ -12,24 +12,29 @@ local function isTap(e)
     (e.type == "pointer" and e.phase == "up" and (not e.gesture or e.gesture == "tap")))
 end
 
-local keys = {
-  up = {code="Key1",key="ArrowUp"}, down = {code="Key2",key="ArrowDown"},
-  left = {code="ArrowLeft",key="ArrowLeft"}, right = {code="ArrowRight",key="ArrowRight"},
-  -- Reserve the reader’s Back key for the host exit dialog.
-  escape = {code="Escape",key="Escape"}, confirm = {code="Enter",key="Enter"}
-}
-local function keyDown(e)
+--#if scroll
+local function keyPressed(e)
   if e.type ~= "key" then return end
   local phase = e.phase or e.action or e.state
   if phase == "up" or phase == "release" or phase == "released" or e.down == false or e.pressed == false then return end
-  return keys[e.key]
+  return true
 end
+--#end
+--#if keyboard
+-- First entry is the key. A second entry overrides the physical code.
+-- Reserve the reader's Back key for the host exit dialog.
+local keys = {
+  up={"ArrowUp","Key1"}, down={"ArrowDown","Key2"},
+  left={"ArrowLeft"}, right={"ArrowRight"}, escape={"Escape"}, confirm={"Enter"}
+}
+--#end
 
 local function box(g,x,y,w,h,r,bg,border,stroke)
   if bg then g:rect(x,y,w,h,{fill=true,color=bg,radius=r}) end
   if border > 0 then g:rect(x,y,w,h,{color=stroke,radius=r,line_width=border}) end
 end
 
+--#if digits
 local function stamp(g,cx,cy,color,runs)
   local x,y = cx-math.floor(runs[1]/2),cy-math.floor(runs[2]/2)
   local opts = {fill=true,color=color}
@@ -54,3 +59,4 @@ local function label(ctx,g,cx,cy,room,color,text,size,digits)
   local f = ctx.fonts[size]
   g:text(cx-math.floor(f:measure(text)/2),cy-math.floor(f.line_height/2),text,{font=f,color=color})
 end
+--#end

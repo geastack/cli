@@ -8,8 +8,6 @@ keeping target-specific build logic behind stable backend contracts.
 
 ## Commands
 
-See the [experimental InkApp target](docs/inkapp.md) to build and run a Gea app for the XTEINK X4 Pro.
-
 ```sh
 npm install --global @geastack/cli
 gea create my-panel
@@ -28,6 +26,27 @@ gea apps inspect --json
 
 The CLI needs Node.js 22 or later. `gea --help` prints the full command
 surface; `gea apps inspect --json` runs inside an app directory.
+
+## Build an InkApp for the XTEINK X4 Pro
+
+The experimental InkApp target packages a Gea app for stock XTOS. It uses
+the app's JSX, CSS, and stores. You can try it in the community emulator
+before copying anything to the reader.
+
+With [uv](https://docs.astral.sh/uv/), a Lua-capable `geatsc`, and the
+app dependencies installed, run these commands from the examples project.
+
+```sh
+gea setup --target inkapp
+gea run --target inkapp --app counter-jsx
+```
+
+To build a package without opening the emulator, run
+`gea build --target inkapp --app notes-jsx`. The installable file is
+`apps/notes-jsx/dist/inkapp/notes-jsx.xtapp`.
+
+The [InkApp guide](docs/inkapp.md) covers prerequisites, installation on
+the reader, page navigation, and which component and CSS features work.
 
 ## Run a Windows app with the CLI checkout
 

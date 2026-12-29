@@ -1,7 +1,7 @@
 // Builds an app as an installable program (.geapp) for a Home firmware: the
 // app's own code only -- its generated C++, fonts, bundled assets and native
-// sources -- compiled position-independent and linked as a RISC-V shared
-// object (RISC-V, or Xtensa on the ESP32-S3) with no runtime, framework or libc in it. Home's loader
+// sources -- compiled position-independent and linked as a shared object
+// per chip (RISC-V or Xtensa) with no runtime, framework or libc in it. Home's loader
 // (targets/esp32/geapp/geapp_loader.cpp) binds its imports to Home's exports
 // on the device.
 //
@@ -18,13 +18,14 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { compactXtensaSymbols, prepareXtensaObject } from './xtensa-geapp.mjs'
+import { resolveBoardSelection } from '../boards/resolve.mjs'
 import { cliBin } from '../context.mjs'
 import { CliError, ExitCode, fail } from '../errors.mjs'
 import { programEntryName, manifestVersion, readGeapp, writeGeapp } from '../geapp-package.mjs'
 import { signGeapp } from '../geapp-sign.mjs'
 import { defaultSigning, readIdentity, readJsonFile } from '../signing-identity.mjs'
 import { appSummary, appTargetConfig } from '../manifest.mjs'
-import { buildEsp32Firmware, esp32BinaryDir, esp32BuildDir } from './build.mjs'
+import { buildEsp32Firmware, esp32BinaryDir, esp32BuildDir, firmwareBuildId, programTargetKey } from './build.mjs'
 import { resolveAppCapabilities } from './capabilities.mjs'
 import { rewriteObjectFile } from './riscv-pic.mjs'
 import { loadSdk, writeSdk } from './geapp-sdk.mjs'
@@ -32,12 +33,6 @@ import { loadSdk, writeSdk } from './geapp-sdk.mjs'
 // Where a firmware without the APPS registry command (built before it) keeps
 // its apps: the folder layout pushed file by file.
 const LEGACY_APPS_DIR = '/nand/apps'
-// The program entry Home's loader reads (@geastack/geaos hosts/esp32/geapp_host.h),
-// by the core Home's compiler builds for.
-export function programTargetKey(compiler) {
-  return /xtensa-esp32s3-elf-/.test(path.basename(compiler)) ? 'esp32-xtensa-s3' : 'esp32-riscv32'
-}
-
 // The program objects are compiled for the same core as Home, without the
 // table-jump extension: a cm.jalt table lives at a fixed address (the jvt CSR),
 // which position-independent code cannot share with Home.
@@ -408,12 +403,14 @@ function homeComponentNames(homeBinaryDir) {
 function homeSource(ctx, selection, env, homeId, sdkFile) {
   if (sdkFile) {
     const loaded = loadSdk(sdkFile, esp32BuildDir(ctx, selection, '.geasdk', env))
-    if (loaded.sdk.board !== selection.target) fail(`The SDK is for ${loaded.sdk.board}; this board is ${selection.target}.`, ExitCode.usage)
     return { sdk: loaded.sdk, home: loaded.home, buildConfigFile: loaded.buildConfigFile, exportsFile: loaded.exportsFile, abiFile: loaded.abiFile, sdkDir: loaded.dir, components: loaded.components }
   }
   const homeBinaryDir = esp32BinaryDir(esp32BuildDir(ctx, selection, homeId, env), env)
+  const sdk = readJson(path.join(homeBinaryDir, 'geapp-sdk.json'), `Home's program SDK (build ${homeId} first, or pass --sdk <file.geasdk>)`)
+  const build = firmwareBuildId(readFileSync(path.join(homeBinaryDir, 'gea_embedded.bin')), readFileSync(path.join(homeBinaryDir, 'gea_embedded.elf')))
+  if (sdk.geaos?.build !== build) fail('Home SDK does not match the linked firmware. Rebuild Home.', ExitCode.missingDependency)
   return {
-    sdk: readJson(path.join(homeBinaryDir, 'geapp-sdk.json'), `Home's program SDK (build ${homeId} first, or pass --sdk <file.geasdk>)`),
+    sdk,
     home: homeCompile(homeBinaryDir, homeId, selection.targetDir),
     buildConfigFile: path.join(homeBinaryDir, 'gea-build-config.json'),
     exportsFile: path.join(homeBinaryDir, 'gea_embedded.elf.exports'),
@@ -788,17 +785,91 @@ function geappStatusBar(value, appId) {
   return Object.keys(out).length ? out : null
 }
 
-export async function buildGeapp({ ctx, selection, app, env = ctx.env || process.env, homeId = 'home', install = false, sdkFile = '', stdout = console.log, stderr = console.error }) {
+// A firmware SDK describes one chip. Compile in the corresponding build
+// directories, then sign and optionally install the complete package once.
+export async function buildGeapp({ ctx, selection, app, env = ctx.env || process.env, homeId = 'home', install = false, sdkFiles = [], stdout = console.log, stderr = console.error }) {
   if (selection.adapter !== 'esp32-idf') fail('--geapp builds programs for ESP32 Home firmware only.', ExitCode.usage)
   if (app.id === homeId) fail(`${app.id} is the Home firmware itself; build it without --geapp.`, ExitCode.usage)
-  const log = (line) => stdout(`[geapp] ${line}`)
+  const log = line => stdout(`[geapp] ${line}`)
+  const sources = (sdkFiles.length ? sdkFiles : ['']).map(file => homeSource(ctx, selection, env, homeId, file))
+  const selected = sources.find(source => source.sdk.idfTarget === selection.idfTarget)
+  if (!selected) fail(`No SDK for ${selection.idfTarget} (${selection.target}).`, ExitCode.usage)
+  const keys = new Set()
+  for (const { sdk } of sources) {
+    if (!sdk.geaos?.version || !/^[0-9a-f]{12}$/.test(sdk.geaos.build) || !sdk.abi || sdk.targetKey !== programTargetKey(sdk.idfTarget))
+      fail('Incomplete Home SDK. Rebuild Home and export the SDK again.', ExitCode.usage)
+    if (keys.has(sdk.targetKey)) fail(`More than one SDK for ${sdk.targetKey}.`, ExitCode.usage)
+    keys.add(sdk.targetKey)
+  }
+  const config = appTargetConfig(app, 'esp32', selection.target)
+  const programs = []
+  for (const source of sources) {
+    const board = source === selected ? selection : resolveBoardSelection({ ctx, targetName: source.sdk.board })
+    if (board.idfTarget !== source.sdk.idfTarget) fail(`Wrong chip in SDK for ${board.target}.`, ExitCode.usage)
+    const targetConfig = appTargetConfig(app, 'esp32', board.target)
+    if ((targetConfig.display?.present || 'sync') !== (config.display?.present || 'sync'))
+      fail('All programs in one package must use the same presentation mode.', ExitCode.usage)
+    programs.push(await buildProgram({ ctx, selection: board, app, env, homeId, source, config: targetConfig, log, stdout, stderr }))
+  }
+  const { packageDir, outDir } = programs.find(program => program.sdk === selected.sdk)
+  const manifest = {
+    id: app.id,
+    name: app.name || app.id,
+    version: manifestVersion(app.version),
+    ...programMetadata(programs),
+    present: config.display?.present === 'async' ? 'async' : 'sync'
+  }
+  // gea.targets.esp32.geapp: what the app asks of GeaOS. Permissions are
+  // checked by the board (an unknown name refuses the app); pinAssets keeps
+  // its assets in memory so it survives its card being pulled; statusBar is
+  // how GeaOS's status bar starts, before the app's first frame
+  // ({ transparent: true, style: 'dark' }).
+  const geaos = config.geapp || {}
+  if (Array.isArray(geaos.permissions) && geaos.permissions.length) manifest.permissions = geaos.permissions.map(String)
+  if (geaos.pinAssets === true) manifest.pinAssets = true
+  const statusBar = geappStatusBar(geaos.statusBar, app.id)
+  if (statusBar) manifest.statusBar = statusBar
+  const icon = chooseIcon(app)
+  const iconFile = path.join(packageDir, 'icon.png')
+  if (icon && existsSync(icon)) await writeIcon(icon, iconFile, ctx)
+  if (existsSync(iconFile)) manifest.icon = 'icon.png'
+  const manifestText = JSON.stringify(manifest, null, 2) + '\n'
+  writeFileSync(path.join(packageDir, 'manifest.json'), manifestText)
+  // The same app as one file, to copy onto a card or send over the air:
+  // <volume>/apps/<id>.geapp.
+  const geappFile = path.join(outDir, 'package', `${app.id}.geapp`)
+  writeFileSync(geappFile, writeGeapp([
+    ['manifest.json', manifestText],
+    ...(existsSync(iconFile) ? [['icon.png', readFileSync(iconFile)]] : []),
+    ...programs.flatMap(({ sdk, so, abiEntryName, record }) => [
+      [programEntryName(sdk.targetKey), readFileSync(so)], [abiEntryName, record]
+    ])
+  ]))
+  signBuiltPackage(geappFile, env, log)
+  log(`${app.id}: ${[...keys].join(', ')} -> ${geappFile}`)
+  if (install) installOnBoard({ ctx, selection, app, env, packageDir: programs.length === 1 ? packageDir : null, geappFile, log })
+  return { packageDir, geappFile, manifest }
+}
 
-  const source = homeSource(ctx, selection, env, homeId, sdkFile)
+// One program has one identity. With multiple programs no ABI, release
+// or ELF digest can stand for the whole file.
+export function programMetadata(programs) {
+  const identities = {}
+  const programBytes = {}
+  for (const { sdk, imageBytes } of programs) {
+    identities[sdk.targetKey] = { abi: sdk.abi, geaos: sdk.geaos }
+    programBytes[sdk.targetKey] = imageBytes
+  }
+  return programs.length === 1
+    ? { ...identities[programs[0].sdk.targetKey], programBytes }
+    : { targets: identities, programBytes }
+}
+
+async function buildProgram({ ctx, selection, app, env, homeId, source, config, log, stdout, stderr }) {
   const { sdk, home } = source
   const readelf = readelfFor(home.compiler)
 
   const summary = appSummary(ctx, app)
-  const config = appTargetConfig(app, 'esp32', selection.target)
   const outDir = path.join(esp32BuildDir(ctx, selection, app.id, env), 'geapp')
   const generatedDir = path.join(outDir, 'gen')
   const objectDir = path.join(outDir, 'obj')
@@ -841,7 +912,7 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
     ...fontViewportArgs,
     '--font-device-pixel-ratio', fontRatio,
     ...fontArgs,
-    '--pixel-panel-endian', '1',
+    '--pixel-panel-endian', homeDefine('GEA_EMBEDDED_PIXEL_PANEL_ENDIAN'),
     '--gea-ir-backend',
     '--cpp-prelude-symbol', 'gea_plugin_cpp_register_prelude',
     // Home calls it between unmounting the program and its static destructors
@@ -983,7 +1054,7 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
     fail(`Home exports its framework, libc and libstdc++; these are none of them. If Home is older than the framework ${app.id} builds against, rebuild Home (gea build --board <alias> --app ${homeId}) and flash it.`, ExitCode.buildFailed)
   }
 
-  const targetKey = programTargetKey(home.compiler)
+  const targetKey = sdk.targetKey
   // What the program was compiled against (type layouts, the signatures of
   // what it imports), from its DWARF: checked here against Home, and packaged
   // so the device checks it against whatever firmware it later runs on.
@@ -1023,43 +1094,7 @@ export async function buildGeapp({ ctx, selection, app, env = ctx.env || process
       log(`compact loader metadata saved ${original.length - compact.length} bytes`)
     }
   }
-  const manifest = {
-    id: app.id,
-    name: app.name || app.id,
-    version: manifestVersion(app.version),
-    abi: sdk.abi,
-    present: config.display?.present === 'async' ? 'async' : 'sync',
-    programBytes: { [targetKey]: imageBytes }
-  }
-  // gea.targets.esp32.geapp: what the app asks of GeaOS. Permissions are
-  // checked by the board (an unknown name refuses the app); pinAssets keeps
-  // its assets in memory so it survives its card being pulled; statusBar is
-  // how GeaOS's status bar starts, before the app's first frame
-  // ({ transparent: true, style: 'dark' }).
-  const geaos = config.geapp || {}
-  if (Array.isArray(geaos.permissions) && geaos.permissions.length) manifest.permissions = geaos.permissions.map(String)
-  if (geaos.pinAssets === true) manifest.pinAssets = true
-  const statusBar = geappStatusBar(geaos.statusBar, app.id)
-  if (statusBar) manifest.statusBar = statusBar
-  const icon = chooseIcon(app)
-  const iconFile = path.join(packageDir, 'icon.png')
-  if (icon && existsSync(icon)) await writeIcon(icon, iconFile, ctx)
-  if (existsSync(iconFile)) manifest.icon = 'icon.png'
-  const manifestText = JSON.stringify(manifest, null, 2) + '\n'
-  writeFileSync(path.join(packageDir, 'manifest.json'), manifestText)
-  // The same app as one file, to copy onto a card or send over the air:
-  // <volume>/apps/<id>.geapp.
-  const geappFile = path.join(outDir, 'package', `${app.id}.geapp`)
-  writeFileSync(geappFile, writeGeapp([
-    ['manifest.json', manifestText],
-    ...(existsSync(iconFile) ? [['icon.png', readFileSync(iconFile)]] : []),
-    [programEntryName(targetKey), readFileSync(so)],
-    [abiEntryName, abiRecord.entry]
-  ]))
-  signBuiltPackage(geappFile, env, log)
   const size = statSync(so).size
-  log(`${app.id}: ${(size / 1024).toFixed(0)} KiB program, ABI ${sdk.abi} (${abiRecord.layouts} type layouts, ${abiRecord.signatures} import signatures recorded) -> ${packageDir} and ${geappFile}`)
-
-  if (install) installOnBoard({ ctx, selection, app, env, packageDir, geappFile, log })
-  return { packageDir, geappFile, manifest }
+  log(`${targetKey}: ${(size / 1024).toFixed(0)} KiB program, ABI ${sdk.abi} (${abiRecord.layouts} type layouts, ${abiRecord.signatures} import signatures recorded)`)
+  return { sdk, imageBytes, so, abiEntryName, record: abiRecord.entry, packageDir, outDir }
 }

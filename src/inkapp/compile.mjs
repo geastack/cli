@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { fail, ExitCode } from '../errors.mjs'
+import { projectScene } from './project.mjs'
 
 export async function compileComponent(app, out, env) {
   const req = createRequire(path.join(app.root, 'package.json'))
@@ -13,7 +14,9 @@ export async function compileComponent(app, out, env) {
   )
   const { geaPlugin } = await import(pathToFileURL(resolveAppGeaVitePlugin(app.root, core)))
   const { build } = await import(pathToFileURL(req.resolve('vite')))
-  const { loadClassModule } = await import(pathToFileURL(req.resolve('@geastack/geatsc-plugin-gea/class-module')))
+  const { projectClassModule, loadSceneIr, parseTemplateRoot } = await import(
+    pathToFileURL(req.resolve('@geastack/geatsc-plugin-gea/class-module'))
+  )
   const result = await build({
     root: app.root,
     configFile: false,
@@ -36,7 +39,23 @@ export async function compileComponent(app, out, env) {
   fs.mkdirSync(out, { recursive: true })
   const file = path.join(out, 'gea-ir.json')
   fs.writeFileSync(file, ir.source)
-  const { tree, source } = loadClassModule(file)
+  const graph = loadSceneIr ? loadSceneIr(file) : JSON.parse(ir.source)
+  const standalone =
+    graph.components.length === 1 &&
+    graph.components[0].reactiveState &&
+    !graph.stores.length &&
+    graph.components[0].template.slots.every((s) => ['text', 'event'].includes(s.kind))
+  if (!standalone && !parseTemplateRoot)
+    fail('Update @geastack/geatsc-plugin-gea for InkApp component trees.', ExitCode.missingDependency)
+  const { tree, source, trees, frame } = standalone
+    ? projectClassModule(graph)
+    : projectScene(
+        graph,
+        path.resolve(app.root, app.entry),
+        out,
+        await import(pathToFileURL(path.join(path.dirname(core), 'scripts/gea-bundle-type-hints.mjs'))),
+        parseTemplateRoot
+      )
   const entry = path.join(out, 'view.ts')
   fs.writeFileSync(entry, source)
   const bin = env.GEA_GEATSC_BIN || 'geatsc'
@@ -44,8 +63,15 @@ export async function compileComponent(app, out, env) {
     env,
     encoding: 'utf8'
   })
-  if (compiled.error) fail('InkApp needs geatsc on PATH: ' + compiled.error.message, ExitCode.missingDependency)
+  if (compiled.error)
+    fail('InkApp needs geatsc on PATH: ' + compiled.error.message, ExitCode.missingDependency)
   if (compiled.status !== 0) fail(compiled.stderr || compiled.stdout || 'geatsc failed', ExitCode.buildFailed)
   const lua = fs.readFileSync(path.join(out, 'view.lua'), 'utf8')
-  return { tree, lua, styles: assets.filter((a) => a.fileName.endsWith('.css')).map((a) => a.source) }
+  return {
+    tree,
+    trees,
+    frame,
+    lua,
+    styles: assets.filter((a) => a.fileName.endsWith('.css')).map((a) => a.source)
+  }
 }

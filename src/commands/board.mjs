@@ -131,8 +131,8 @@ export async function buildCommand(ctx, parsed, rest, options) {
       return runXbox({ app, action: 'build', env, dryRun: base.dryRun, stdout: base.stdout })
     case 'esp32-idf': {
       if (flag(parsed, 'geapp')) {
-        const sdkFile = option(parsed, 'sdk', '') ? path.resolve(ctx.cwd, String(option(parsed, 'sdk', ''))) : ''
-        await buildGeapp({ ctx, selection, app, env, homeId: option(parsed, 'home', 'home'), install: flag(parsed, 'install'), sdkFile, stdout: base.stdout, stderr: base.stderr })
+        const sdkFiles = optionList(parsed, 'sdk').map(file => path.resolve(ctx.cwd, file))
+        await buildGeapp({ ctx, selection, app, env, homeId: option(parsed, 'home', 'home'), install: flag(parsed, 'install'), sdkFiles, stdout: base.stdout, stderr: base.stderr })
         return 0
       }
       await buildEsp32Firmware({ ctx, selection, app, env, bleOta: bleOtaRequested(parsed, app, env), dryRun: base.dryRun, verbose: flag(parsed, 'verbose'), stdout: base.stdout, stderr: base.stderr, configureOnly: flag(parsed, 'configure-only'), output: option(parsed, 'output', '') })
@@ -528,7 +528,7 @@ export async function screenshotCommand(ctx, parsed, rest, options) {
 const devctlUsage = `gea devctl <verb> [args] [--board <alias>] [--transport auto|usb|wifi]
 
 Verbs (USB, GEADEV protocol):
-  ping | app | state | mem | boardinfo | summary | flushstats | panel | i2cscan | netdiag | taskstats | reboot
+  ping | about | app | state | mem | boardinfo | summary | flushstats | panel | i2cscan | netdiag | taskstats | reboot
   node <class>            hit <x> <y>            tap <x> <y> [holdMs]
   drag <x1> <y1> <x2> <y2> [steps] [delayMs]      swipe <x> <y1> <y2>
   back [delayMs]          key <code>             notify <text>
@@ -644,6 +644,7 @@ export async function devctlCommand(ctx, parsed, rest, options) {
       case 'mem': print(await geadev.mem(d)); break
       case 'summary': print(await geadev.summary(d)); break
       case 'panel': print(await d.command('GEADEV PANEL', ['GEADEV:PANEL'])); break
+      case 'about': print(await d.command('GEADEV ABOUT', ['GEADEV:ABOUT'])); break
       case 'boardinfo': print(await d.command('GEADEV BOARDINFO', ['GEADEV:BOARDINFO'])); break
       case 'flushstats': print(await d.command('GEADEV FLUSHSTATS', ['GEADEV:FLUSHSTATS'])); break
       case 'i2cscan': print(await geadev.i2cScan(d)); break

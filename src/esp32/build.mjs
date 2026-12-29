@@ -7,6 +7,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { deflateRawSync } from 'node:zlib'
 
+import { resolveInstalledPackageDir } from '../context.mjs'
 import { geastackHome } from '../boards/config.mjs'
 import { customTargetExtension, loadChipCatalogFromDir, writeCustomTarget } from '../boards/custom-target.mjs'
 import { resolveButtons, writeButtonsHeader } from '../boards/buttons.mjs'
@@ -872,6 +873,7 @@ function preparePartitions(app, config, buildDir, targetId) {
   return plan({ csv: file, payloads })
 }
 
+  let geapp = null
   let appPartitionCsv = ''
   if (app) {
     if (resolvedBuild.settings.services?.wifi === 'disabled') {
@@ -912,7 +914,7 @@ function preparePartitions(app, config, buildDir, targetId) {
       // Compact allocation returns each cell to the heap when it is freed.
       // It is part of the ABI: Home and every program agree on it.
       const hostDefines = [appDefines, 'GEA_RUNTIME_COMPACT_ALLOCATION'].filter(Boolean).join(';')
-      const abi = writeGeappSdk(ctx, binaryDir, { selection, app, defines: hostDefines, cssDpr, idfPath: env.IDF_PATH })
+      geapp = { defines: hostDefines, cssDpr, idfPath: env.IDF_PATH }
       // Roots of the developer program this Home trusts (base64 Ed25519 keys):
       // apps signed by a developer they certified show as verified.
       const trustRoots = (appEsp32Config.geapp?.trustRoots || []).map(String)
@@ -933,8 +935,7 @@ function preparePartitions(app, config, buildDir, targetId) {
         }
         bundleEmbed = `gea_geapp_bundle=${bundleFile}`
       }
-      appDefinesWithHost = [hostDefines, 'GEA_EMBEDDED_GEAPP_HOST=1', bundled.length && 'GEA_GEAPP_BUNDLE=1', `GEA_GEAPP_ABI="${abi}"`, trustRoots.length && `GEA_GEAPP_TRUST_ROOTS="${trustRoots.join(',')}"`, revocationUrl && `GEA_GEAPP_REVOCATION_URL="${revocationUrl}"`].filter(Boolean).join(';')
-      log(`Home: programs build against ABI ${abi}`)
+      appDefinesWithHost = [hostDefines, 'GEA_EMBEDDED_GEAPP_HOST=1', bundled.length && 'GEA_GEAPP_BUNDLE=1', trustRoots.length && `GEA_GEAPP_TRUST_ROOTS="${trustRoots.join(',')}"`, revocationUrl && `GEA_GEAPP_REVOCATION_URL="${revocationUrl}"`].filter(Boolean).join(';')
     }
     const esp32Config = appEsp32Config
     // Runs before the partition table is read and before configure, because it
@@ -1015,36 +1016,52 @@ function preparePartitions(app, config, buildDir, targetId) {
 
   const defaultsArg = [defaultsFile, boardSdkconfigFile, appSdkconfigFile].filter(Boolean).join(';')
   const sourceSet = app ? listAppSources(app.root) : []
-  return { targetDir: selection.targetDir, overclock: clocks, buildDir, binaryDir, sdkconfigFile, defaultsFile, appSdkconfigFile, defaultsArg, idfArgs, childEnv, capabilities, sourceSet, images: buildImages(buildDir) }
+  return { targetDir: selection.targetDir, geapp, overclock: clocks, buildDir, binaryDir, sdkconfigFile, defaultsFile, appSdkconfigFile, defaultsArg, idfArgs, childEnv, capabilities, sourceSet, images: buildImages(buildDir) }
 }
 
-// Home's program ABI: what every program shares with Home beyond what its
-// package records. The package records the type layouts and the signatures of
-// the imports it was compiled against, and the device checks those against its
-// own firmware (targets/esp32/geapp/dwarf-abi.mjs). So a Home that adds
-// functions or types, or changes code, keeps running the programs built
-// against it. What the string still covers is everything those records cannot
-// see:
-//  - the board;
-//  - every define the native build is compiled with (some change behaviour
-//    without changing a layout, compact allocation among them);
-//  - the ESP-IDF release and its tool versions (tools.json pins the compiler);
-//  - the epoch (targets/esp32/geapp/abi-epoch.json), bumped by hand for a
-//    break no layout shows: a header's inline code or a constant changing
-//    meaning.
-// A program whose string differs refuses to install or load. geapp-sdk.json
-// records it, with the inputs a .geapp build needs to compile like Home did.
-export function geappAbi({ board, defines, idfPath, epochFile }) {
+// Board CMake files contribute defines outside the app manifest. Read the
+// actual compile command after configure, before compiling the host. Keep
+// Home's renderer and panel transfer tuning out, but retain unknown app
+// defines conservatively. These only affect implementation files in Home.
+const homeOnly = new Set([
+  'GEA_EMBEDDED_DISPLAY_CO5300_FRAMEBUFFER_CS_HELD_STREAM', 'GEA_EMBEDDED_DISPLAY_CO5300_PRESENT_CS_HELD_STREAM',
+  'GEA_EMBEDDED_FLUSH_ADAPTIVE_COALESCE', 'GEA_EMBEDDED_BROAD_DIRTY_BBOX',
+  'GEA_EMBEDDED_DISPLAY_FLUSH_CHUNK_MAX', 'GEA_EMBEDDED_DISPLAY_FLUSH_POOL_BYTES',
+  'GEA_EMBEDDED_DISPLAY_FUSE_REPLAY_FLUSH', 'GEA_EMBEDDED_FLUSH_DMA_RESERVE_BYTES',
+  'GEA_EMBEDDED_RENDER_WORKER_STACK_EXTERNAL'
+])
+const programDefines = [
+  'GEA_EMBEDDED_RARE_STYLE_INLINE', 'GEA_EMBEDDED_SHARED_STYLES',
+  'GEA_EMBEDDED_PIXEL_PANEL_ENDIAN', 'GEA_EMBEDDED_PIXEL_FORMAT',
+  'GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT', 'GEA_NUMBER_FLOAT',
+  'GEA_EMBEDDED_SKIP_POSITION_INLINE_RECORD', 'GEA_EMBEDDED_DISPLAY_BANDED_UI',
+  'GEA_RUNTIME_REALMS', 'GEA_RUNTIME_COMPACT_ALLOCATION', 'GEA_RUNTIME_SINGLE_THREADED',
+  'GEA_CPP_ENABLE_REGEX', 'GEA_CPP_USE_TO_CHARS_DOUBLE'
+]
+
+export function programTargetKey(idfTarget) {
+  const key = { esp32s3: 'esp32-xtensa-s3', esp32p4: 'esp32-riscv32-p4', esp32s31: 'esp32-riscv32-s31' }[idfTarget]
+  if (!key) throw new Error(`Unsupported GeaOS chip: ${idfTarget}`)
+  return key
+}
+
+export function geappAbi({ idfTarget, defines, flags = [], idfPath, epochFile }) {
+  const targetKey = programTargetKey(idfTarget)
   const idf = idfRelease(idfPath)
   const epoch = JSON.parse(readFileSync(epochFile, 'utf8')).epoch
   if (!Number.isInteger(epoch) || epoch < 1) throw new Error(`${epochFile}: "epoch" must be a whole number from 1`)
-  const sortedDefines = defines.split(';').filter(Boolean).sort()
-  return {
-    abi: createHash('sha256').update(JSON.stringify({ board, defines: sortedDefines, idf, epoch })).digest('hex').slice(0, 16),
-    defines: sortedDefines,
-    idf,
-    epoch
+  const values = new Map(programDefines.map(name => [name, '0']))
+  for (const entry of defines.split(';').filter(Boolean)) {
+    const [name, ...rhs] = entry.split('=')
+    if (!homeOnly.has(name)) values.set(name, rhs.length ? rhs.join('=') : '1')
   }
+  for (const flag of flags) {
+    const match = /^-D(\w+)(?:=(.*))?$/.exec(flag)
+    if (match && values.has(match[1])) values.set(match[1], match[2] ?? '1')
+  }
+  const sortedDefines = [...values].map(([key, value]) => `${key}=${value}`).sort()
+  const abi = createHash('sha256').update(JSON.stringify({ idfTarget, defines: sortedDefines, idf, epoch })).digest('hex').slice(0, 16)
+  return { abi, targetKey, defines: sortedDefines, idf, epoch }
 }
 
 // The ESP-IDF release and a digest of the tool versions it pins
@@ -1098,18 +1115,51 @@ function u32(value) {
   return out
 }
 
-function writeGeappSdk(ctx, binaryDir, { selection, app, defines, cssDpr, idfPath }) {
-  const { abi, defines: sortedDefines, idf, epoch } = geappAbi({
-    board: selection.target,
-    defines,
-    idfPath: idfPath || '',
-    epochFile: path.join(ctx.targetsRoot, 'targets', 'esp32', 'geapp', 'abi-epoch.json')
-  })
-  writeFileSync(path.join(binaryDir, 'geapp-sdk.json'), JSON.stringify({
-    abi, board: selection.target, idfTarget: selection.idfTarget, home: app.id, homeRoot: app.root,
-    defines: sortedDefines, cssDevicePixelRatio: cssDpr || null, idf, epoch
-  }, null, 2) + '\n')
-  return abi
+function configureGeapp(ctx, prepared, selection, app) {
+  const { binaryDir, geapp } = prepared
+  const root = resolveInstalledPackageDir('@geastack/geaos', app.root)
+  if (!root) fail('Home needs @geastack/geaos installed.', ExitCode.missingDependency)
+  const { version } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+  if (!/^[0-9][0-9A-Za-z.+-]{0,62}$/.test(version)) throw new Error('Invalid @geastack/geaos version')
+  const commands = JSON.parse(readFileSync(path.join(binaryDir, 'compile_commands.json'), 'utf8'))
+  const unit = commands.find(entry => path.basename(entry.file) === 'geapp_host.cpp')
+  if (!unit) throw new Error('Home compile database has no GeaOS host')
+  const flags = unit.arguments || unit.command.split(/\s+/)
+  if (!flags.some(flag => /^-DGEA_EMBEDDED_PIXEL_PANEL_ENDIAN=[01]$/.test(flag))) throw new Error('Home does not declare its pixel byte order')
+  const sdk = {
+    ...geappAbi({ ...geapp, flags, idfTarget: selection.idfTarget,
+      epochFile: path.join(ctx.targetsRoot, 'targets', 'esp32', 'geapp', 'abi-epoch.json') }),
+    board: selection.target, idfTarget: selection.idfTarget, home: app.id, homeRoot: app.root,
+    cssDevicePixelRatio: geapp.cssDpr || null
+  }
+  // One translation unit consumes these. A version bump must never change
+  // the program ABI or force every source in the firmware to recompile.
+  const header = path.join(binaryDir, 'config', 'geapp_identity.h')
+  // Some board components (including the P4 LCD 3.5) don't define the ID.
+  const board = flags.some(flag => flag.startsWith('-DGEA_EMBEDDED_BOARD_ID='))
+    ? '' : `#define GEA_EMBEDDED_BOARD_ID ${JSON.stringify(sdk.board)}\n`
+  const text = `#pragma once\n${board}#define GEA_GEAPP_ABI "${sdk.abi}"\n#define GEA_GEAPP_TARGET "${sdk.targetKey}"\n#define GEA_GEAPP_VERSION "${version}"\n`
+  if (!existsSync(header) || readFileSync(header, 'utf8') !== text) writeFileSync(header, text)
+  return { sdk, version }
+}
+
+// ESP-IDF app descriptor follows the image and first segment headers.
+// Bind the SDK to the linked image, including a final embedded-bundle relink.
+export function firmwareBuildId(image, elf) {
+  const offset = 24 + 8
+  if (image.length < offset + 256 || image[0] !== 0xe9 || image.readUInt32LE(offset) !== 0xabcd5432)
+    throw new Error('Invalid ESP-IDF app descriptor')
+  const hash = image.subarray(offset + 144, offset + 176)
+  if (!hash.equals(createHash('sha256').update(elf).digest())) throw new Error('Home firmware and ELF differ. Rebuild Home.')
+  return hash.subarray(0, 6).toString('hex')
+}
+
+function writeGeappSdk(binaryDir, { sdk, version }) {
+  const image = readFileSync(path.join(binaryDir, 'gea_embedded.bin'))
+  const build = firmwareBuildId(image, readFileSync(path.join(binaryDir, 'gea_embedded.elf')))
+  if (![sdk.board, sdk.targetKey, sdk.abi, version].every(field => image.includes(field)))
+    throw new Error('Home image does not match the configured GeaOS identity')
+  writeFileSync(path.join(binaryDir, 'geapp-sdk.json'), JSON.stringify({ ...sdk, geaos: { version, build } }, null, 2) + '\n')
 }
 
 // A path handed to CMake on its command line, or through the environment
@@ -1257,6 +1307,7 @@ export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx
   prepared.targetDir = selection.targetDir
   if (quiet) hint(stdout, buildSummaryLine(idf, selection, prepared.capabilities))
 
+  let identity
   const buildEnv = { ...prepared.childEnv }
   const release = acquireHeavyBuildLock({ ctx, env: buildEnv, label: app ? `${selection.target} app=${app.id}` : selection.target, stderr })
   try {
@@ -1269,6 +1320,10 @@ export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx
 
     detail(app ? `Building firmware for app '${app.id}' in ${prepared.buildDir}...` : 'Building firmware...')
     await ensureConfigured({ idf, prepared, env: buildEnv, dryRun, verbose, stdout, stderr })
+    if (!dryRun && prepared.geapp) {
+      identity = configureGeapp(ctx, prepared, selection, app)
+      detail(`GeaOS ${identity.version}: ${identity.sdk.targetKey} ABI ${identity.sdk.abi}`)
+    }
     const build = (label) => runInTarget('cmake', ['--build', prepared.binaryDir, '--parallel', buildJobs(buildEnv)], {
       cwd: selection.targetDir,
       env: buildEnv,
@@ -1282,16 +1337,21 @@ export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx
     // A Home's export tables are sized from what its last link needed; when
     // they changed size (the first link, or Home outgrew them), it is
     // compiled and linked once more at the new size.
+    let buildError
     try {
       await build('Building firmware')
     } catch (error) {
-      if (dryRun || !await homeTablesResized(ctx, prepared.binaryDir)) throw error
+      buildError = error
     }
-    if (!dryRun && await homeTablesResized(ctx, prepared.binaryDir)) await build('Sizing Home\'s export tables')
+    // Sizing writes the new header. Calling it twice after an overflow
+    // would leave the previous .bin beside the failed link's ELF.
+    if (!dryRun && await homeTablesResized(ctx, prepared.binaryDir)) await build("Sizing Home's export tables")
+    else if (buildError) throw buildError
   } finally {
     release()
   }
 
+  if (identity) writeGeappSdk(prepared.binaryDir, identity)
   if (!dryRun && app && await bundleGeapps({ ctx, selection, app, env, prepared, stdout, stderr })) {
     // The bundle changed: link it into Home (only the embedded data and the
     // link step rebuild).
@@ -1310,6 +1370,7 @@ export async function buildEsp32Firmware({ ctx, selection, app = null, env = ctx
     } finally {
       again()
     }
+    if (identity) writeGeappSdk(prepared.binaryDir, identity)
   }
 
   if (!dryRun && prepared.overclock) verifyClocks(readFileSync(prepared.sdkconfigFile, 'utf8'), prepared.overclock)

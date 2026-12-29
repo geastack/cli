@@ -23,6 +23,20 @@ function diagnosticPort(reply) {
   return port
 }
 
+test('devctl about asks once for the running firmware and ignores unrelated output', async (t) => {
+  const fixture = createFixture(t)
+  const reply = 'GEADEV:ABOUT OK version=0.3.1 build=0001abcdefff abi=abc board=demo target=esp32-xtensa-s3'
+  const port = diagnosticPort(`app frame\n${reply}\n`)
+  t.mock.method(SerialDevice, 'open', async (options) => new SerialDevice(port, options))
+  const output = capture()
+  assert.equal(await runGea(['devctl', 'about', '--board', 'amoled'], {
+    ...output.io, cwd: fixture.appDir, env: fixture.env
+  }), 0)
+  assert.deepEqual(port.requests, ['GEADEV ABOUT'])
+  assert.deepEqual(output.out, [reply])
+  assert.equal(port.closed, true)
+})
+
 for (const verb of ['netdiag', 'taskstats']) {
   test(`devctl ${verb} collects its complete USB report through END`, async (t) => {
     const fixture = createFixture(t)
@@ -81,6 +95,7 @@ for (const verb of ['netdiag', 'taskstats']) {
 test('devctl diagnostics are listed in command help', async () => {
   const output = capture()
   assert.equal(await runGea(['devctl', 'help'], output.io), 0)
+  assert.match(output.out.join('\n'), /\babout\b/)
   assert.match(output.out.join('\n'), /\bnetdiag\b/)
   assert.match(output.out.join('\n'), /\btaskstats\b/)
 })

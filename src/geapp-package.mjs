@@ -21,7 +21,7 @@ export function isSafeEntryName(name) {
   return name.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
 }
 
-// The program entry for a target key ("program/esp32-riscv32").
+// The program entry for a target key ("program/esp32-riscv32-p4").
 export function programEntryName(targetKey) {
   return `program/${targetKey}`
 }

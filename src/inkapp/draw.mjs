@@ -100,8 +100,8 @@ ${clicks.join('\n')}
   end
   ${
     tree.key
-      ? `local key = keyDown(e)
-  if key then view[${JSON.stringify(tree.key)}](view,key.code,key.key); return true end`
+      ? `local key = keyPressed(e) and keys[e.key]
+  if key then view[${JSON.stringify(tree.key)}](view,key[2] or key[1],key[1]); return true end`
       : ''
   }
   return false
