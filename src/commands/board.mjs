@@ -528,7 +528,7 @@ export async function screenshotCommand(ctx, parsed, rest, options) {
 const devctlUsage = `gea devctl <verb> [args] [--board <alias>] [--transport auto|usb|wifi]
 
 Verbs (USB, GEADEV protocol):
-  ping | about | app | state | mem | boardinfo | summary | flushstats | panel | i2cscan | netdiag | taskstats | reboot
+  ping | about | app | state | mem | boardinfo | summary | flushstats | imagestats | panel | i2cscan | netdiag | taskstats | reboot
   node <class>            hit <x> <y>            tap <x> <y> [holdMs]
   drag <x1> <y1> <x2> <y2> [steps] [delayMs]      swipe <x> <y1> <y2>
   back [delayMs]          key <code>             notify <text>
@@ -646,6 +646,7 @@ export async function devctlCommand(ctx, parsed, rest, options) {
       case 'panel': print(await d.command('GEADEV PANEL', ['GEADEV:PANEL'])); break
       case 'about': print(await d.command('GEADEV ABOUT', ['GEADEV:ABOUT'])); break
       case 'boardinfo': print(await d.command('GEADEV BOARDINFO', ['GEADEV:BOARDINFO'])); break
+      case 'imagestats': print(await d.command('GEADEV IMAGESTATS', ['GEADEV:IMAGESTATS'])); break
       case 'flushstats': print(await d.command('GEADEV FLUSHSTATS', ['GEADEV:FLUSHSTATS'])); break
       case 'i2cscan': print(await geadev.i2cScan(d)); break
       case 'netdiag':
