@@ -37,6 +37,20 @@ test('devctl about asks once for the running firmware and ignores unrelated outp
   assert.equal(port.closed, true)
 })
 
+test('devctl imagestats reads one device snapshot without mixing other counters into it', async (t) => {
+  const fixture = createFixture(t)
+  const reply = 'GEADEV:IMAGESTATS us=12000000 flat=7 retries=2 paged=1 failed=1 evicted=3'
+  const port = diagnosticPort(`GEADEV:MEM psram_free=1024000\n${reply}\n`)
+  t.mock.method(SerialDevice, 'open', async (options) => new SerialDevice(port, options))
+  const output = capture()
+  assert.equal(await runGea(['devctl', 'imagestats', '--board', 'amoled', '--transport', 'usb'], {
+    ...output.io, cwd: fixture.appDir, env: fixture.env
+  }), 0)
+  assert.deepEqual(port.requests, ['GEADEV IMAGESTATS'])
+  assert.deepEqual(output.out, [reply])
+  assert.equal(port.closed, true)
+})
+
 for (const verb of ['netdiag', 'taskstats']) {
   test(`devctl ${verb} collects its complete USB report through END`, async (t) => {
     const fixture = createFixture(t)
@@ -96,6 +110,7 @@ test('devctl diagnostics are listed in command help', async () => {
   const output = capture()
   assert.equal(await runGea(['devctl', 'help'], output.io), 0)
   assert.match(output.out.join('\n'), /\babout\b/)
+  assert.match(output.out.join('\n'), /\bimagestats\b/)
   assert.match(output.out.join('\n'), /\bnetdiag\b/)
   assert.match(output.out.join('\n'), /\btaskstats\b/)
 })
