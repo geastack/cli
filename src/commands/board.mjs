@@ -180,6 +180,10 @@ async function flashEsp32(ctx, parsed, rest, options, selection, { monitor }) {
   const eraseSlotName = option(parsed, 'erase-slot', '')
   const slot = option(parsed, 'slot', '')
   const mergedImage = option(parsed, 'merged-image', '')
+  const eraseAll = option(parsed, 'erase-all', false)
+  if (eraseAll !== false && (eraseAll !== true || mergedImage || slot || slotImages.length || eraseSlotName || flag(parsed, 'restore-boot'))) {
+    fail('--erase-all is a standalone flag for full firmware flashes only.', ExitCode.usage)
+  }
   if (mergedImage) {
     if (typeof mergedImage !== 'string' || slot || slotImages.length || eraseSlotName ||
         flag(parsed, 'restore-boot') || option(parsed, 'image') || option(parsed, 'app') || rest[0]) {
@@ -217,12 +221,12 @@ async function flashEsp32(ctx, parsed, rest, options, selection, { monitor }) {
     await stageImage({ ...common, image, slot, buildDir, appLabel })
     return 0
   }
-  if (selection.usbAppUpdate === 'geadev-ota' && !flag(parsed, 'manual-boot') && !base.dryRun && (await usbAppUpdate({ selection, image, appLabel, monitor, env: flashEnv, stdout: base.stdout, stderr: base.stderr }))) {
+  if (!eraseAll && selection.usbAppUpdate === 'geadev-ota' && !flag(parsed, 'manual-boot') && !base.dryRun && (await usbAppUpdate({ selection, image, appLabel, monitor, env: flashEnv, stdout: base.stdout, stderr: base.stderr }))) {
     await installBundledGeapps({ ctx, selection, app, env, explicitImage, stdout: base.stdout, stderr: base.stderr })
     if (!monitor) return 0
     return monitorCommand(ctx, parsed, rest, options, selection)
   }
-  await flashFirmware({ ...common, images, appImage: image, appLabel })
+  await flashFirmware({ ...common, images, appImage: image, appLabel, eraseAll })
   if (!base.dryRun) await installBundledGeapps({ ctx, selection, app, env, explicitImage, stdout: base.stdout, stderr: base.stderr })
   if (!monitor) {
     postFlashRestartNote(selection, base.stderr)

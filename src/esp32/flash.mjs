@@ -62,9 +62,9 @@ function esptoolPrefix(selection, options) {
   return ['--chip', esptoolChip(selection), '--before', options.before, '--after', options.after, '-b', options.baud]
 }
 
-function writeFlashArgs(selection, options, pairs, buildDir = '') {
+function writeFlashArgs(selection, options, pairs, buildDir = '', eraseAll = false) {
   const flash = buildFlashSettings(buildDir, selection.flashSize)
-  return [...esptoolPrefix(selection, options), 'write-flash', '--flash-mode', flash.mode, '--flash-freq', flash.freq, '--flash-size', flash.size, ...pairs]
+  return [...esptoolPrefix(selection, options), 'write-flash', ...(eraseAll ? ['--erase-all'] : []), '--flash-mode', flash.mode, '--flash-freq', flash.freq, '--flash-size', flash.size, ...pairs]
 }
 
 // esptool's ESP32-S31 reset (watchdog_reset, inherited from the C5) never
@@ -282,7 +282,7 @@ function payloadPairs(partitions, buildDir, stdout) {
 
 // Bootloader + partition table + otadata + app in ota_0: a full provisioning
 // of the board from one build directory.
-export async function flashFirmware({ idf, selection, images, appImage = images.app, appLabel = 'prebuilt image', options, port, env, dryRun, verbose = false, stdout, stderr }) {
+export async function flashFirmware({ eraseAll = false, idf, selection, images, appImage = images.app, appLabel = 'prebuilt image', options, port, env, dryRun, verbose = false, stdout, stderr }) {
   const image = requireImage(appImage, 'App image')
   for (const required of [images.bootloader, images.partitionTable, images.otaData]) {
     if (!existsSync(required)) fail(`${required} was not found. Build the launcher once first.`, ExitCode.deployFailed)
@@ -302,7 +302,8 @@ export async function flashFirmware({ idf, selection, images, appImage = images.
     ...payloadPairs(partitions, buildDir, stdout)
   ]
   if (!quietSteps(env, verbose)) stdout(`Flashing '${appLabel}' to ota_0 (${app.offset}) over USB with bootloader, partition table and OTA boot metadata.`)
-  await runEsptoolOverUsb({ idf, selection, options, args: writeFlashArgs(selection, options, pairs, buildDir), port, env, dryRun, verbose, logDir: buildDir, stdout, stderr })
+  if (eraseAll) stdout('Erasing all internal flash before writing firmware.')
+  await runEsptoolOverUsb({ idf, selection, options, args: writeFlashArgs(selection, options, pairs, buildDir, eraseAll), port, env, dryRun, verbose, logDir: buildDir, stdout, stderr })
   success(stdout, `Flashed '${appLabel}' in ota_0 and reset OTA boot metadata to ota_0.`)
 }
 

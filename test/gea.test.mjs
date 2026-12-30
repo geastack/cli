@@ -525,6 +525,13 @@ test('flash writes bootloader, app, partition table and otadata over USB and the
   const dry = await gea(['flash', '--board', 'amoled', '--dry-run'], fixture)
   assert.equal(dry.code, 0, dry.err)
   assert.match(dry.out, /Flashing over USB on <usb serial USB123>/)
+  assert.doesNotMatch(dry.out, /--erase-all/)
+  const wipe = await gea(['flash', '--board', 'amoled', '--no-build', '--erase-all', '--dry-run'], fixture)
+  assert.equal(wipe.code, 0, wipe.err)
+  assert.match(wipe.out, /write-flash --erase-all --flash-mode/)
+  for (const flags of [['--erase-all=false'], ['--erase-all', '--slot', 'ota_1'], ['--erase-all', '--restore-boot']]) {
+    await assert.rejects(gea(['flash', '--board', 'amoled', ...flags, '--dry-run'], fixture), /full firmware flashes only/)
+  }
   const esptool = dry.out.split('\n').find((line) => line.includes('-m esptool'))
   assert.ok(esptool, dry.out)
   assert.match(esptool, /-m esptool -p '<usb serial USB123>' --chip esp32s3 --before default-reset --after watchdog-reset -b 921600 write-flash --flash-mode dio --flash-freq 80m --flash-size 16MB/)
