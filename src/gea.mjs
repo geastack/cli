@@ -359,6 +359,7 @@ ${heading('Build and deploy (device commands take --board <alias>, see gea board
   gea flash --board <alias> [--app <id>]         build + flash over USB   [--monitor] [--manual-boot] [--no-reset] [--flash-baud N]
       --slot ota_N [--image file]                stage an app image into an OTA slot only
       --slot-image ota_N=file ...                provision several prebuilt images
+      --erase-all                               erase all internal ESP32 flash before a full firmware write
       --erase-slot ota_N | --restore-boot        slot maintenance
       --merged-image <file>                      write a complete ESP32 image at 0x0
   gea run --board <alias> [--app <id>]           build + flash + serial monitor
