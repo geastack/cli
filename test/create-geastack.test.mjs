@@ -317,6 +317,7 @@ test('a copied example keeps the build settings of its targets', async (t) => {
   const exampleDir = path.join(examplesRepo, 'apps/bouncing-balls-jsx')
   const out = []
   fs.mkdirSync(exampleDir, { recursive: true })
+  fs.writeFileSync(path.join(exampleDir, 'index.tsx'), 'export {}')
   fs.writeFileSync(path.join(exampleDir, 'package.json'), JSON.stringify({
     gea: { id: 'bouncing-balls-jsx', entry: 'index.tsx', targets: { web: true, esp32, rp2350, android: { enabled: false } } }
   }))
@@ -414,4 +415,30 @@ test('a web-only app is pointed at gea dev, not at the board setup wizard', asyn
   assert.match(out.join('\n'), /Next: cd .* && npm install && npx gea dev/)
   assert.doesNotMatch(out.join('\n'), /gea setup/)
   assert.doesNotMatch(fs.readFileSync(path.join(tmp, 'README.md'), 'utf8'), /gea setup/)
+})
+
+test('a direct example uses the folder manifest without opening the picker', async (t) => {
+  const { root } = createFixture(t)
+  const repo = path.join(root, 'source')
+  const dir = path.join(repo, 'apps/fresh/src')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, '../package.json'), JSON.stringify({
+    gea: { name: 'Fresh', entry: 'src/main.ts', targets: { esp32: { prebuild: 'node build.mjs' } } }
+  }))
+  fs.writeFileSync(path.join(dir, 'main.ts'), "import { x } from '../../other/lib'")
+  fs.mkdirSync(path.join(repo, 'apps/other'))
+  fs.writeFileSync(path.join(repo, 'apps/other/lib.ts'), "export { x } from './value'")
+  fs.writeFileSync(path.join(repo, 'apps/other/value.ts'), 'export const x = 1')
+  const io = { cwd: root, stdout() {}, env: { ...process.env, GEA_EXAMPLES_REPO: repo } }
+  await runCreateGeastack(['fresh-copy', '--example', 'fresh', '--no-install'], io)
+  const app = path.join(root, 'fresh-copy')
+  const manifest = readJson(path.join(app, 'package.json')).gea
+  assert.equal(manifest.entry, 'src/main.ts')
+  assert.equal(manifest.targets.esp32.prebuild, 'node build.mjs')
+  assert.match(fs.readFileSync(path.join(app, 'src/main.ts'), 'utf8'), /from '..\/apps\/other\/lib'/)
+  assert.equal(fs.readFileSync(path.join(app, 'apps/other/value.ts'), 'utf8'), 'export const x = 1')
+  await assert.rejects(runCreateGeastack(['missing', '--example', 'gone'], io), /apps\/gone\/package.json/)
+  assert.equal(fs.existsSync(path.join(root, 'missing')), false)
+  await runCreateGeastack(['offline', '--example', 'counter', '--no-install'], io)
+  assert.ok(fs.existsSync(path.join(root, 'offline/src/App.tsx')))
 })

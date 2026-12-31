@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 
-import { discoverBundledStarters, discoverGithubExamples, formatStarterChoice } from '../src/starter-catalog.mjs'
+import { discoverBundledStarters, discoverGithubExamples, exampleLocation, formatStarterChoice } from '../src/starter-catalog.mjs'
 import { cliRoot, createFixture, writeJson } from './helpers/fixture.mjs'
 
 test('starter catalog exposes the embedded component counter', () => {
@@ -17,50 +17,37 @@ test('starter catalog exposes the embedded component counter', () => {
   assert.equal(starters[0].targets.android, false)
 })
 
-test('example catalog hard-codes rich GitHub examples without source files', () => {
-  const examples = discoverGithubExamples(
-    { cliPackageRoot: cliRoot },
-    {
-      GEA_EXAMPLES_REPO: os.tmpdir(),
-      GEA_EXAMPLES_REF: 'test-ref'
-    }
-  )
+test('example picker discovers new apps and nested groups from their current manifests', (t) => {
+  const { root } = createFixture(t)
+  const repo = path.join(root, 'gallery')
+  writeJson(path.join(repo, 'apps/new-app/package.json'), {
+    gea: { id: 'alternate-id', name: 'New App', entry: 'src/main.tsx', launcher: { description: 'Live example' }, targets: { ios: true } }
+  })
+  writeJson(path.join(repo, 'apps/tools/child/package.json'), { gea: { name: 'Child', targets: { web: true } } })
+  writeJson(path.join(repo, 'apps/other/package.json'), { name: 'ordinary-package' })
+  const examples = discoverGithubExamples(repo)
+  assert.deepEqual(examples.map((app) => app.id), ['tools/child', 'new-app'])
+  assert.equal(formatStarterChoice(examples[1]), 'New App - Live example [ios]')
+})
 
-  assert.equal(examples.length, 46)
-  assert.equal(examples.every((example) => example.source === 'github'), true)
-  assert.equal(examples.some((example) => example.id === 'watch'), true)
-  assert.equal(examples.some((example) => example.id === 'bubble-grid'), true)
-  assert.equal(examples.some((example) => example.id === 'reactive-counter'), false)
-
-  const watch = examples.find((example) => example.id === 'watch')
-  assert.equal(watch.name, 'Watch')
-  assert.equal(watch.description, 'watch face')
-  assert.equal(watch.path, 'apps/watch')
-  assert.equal(watch.repo, os.tmpdir())
-  assert.equal(watch.ref, 'test-ref')
-  assert.equal(watch.targets.esp32, true)
-
-  const cssCube = examples.find((example) => example.id === 'css-3d-cube')
-  assert.equal(cssCube.targets.rp2350, true)
-  assert.equal(cssCube.targets.android, true)
-
-  const ios = examples.find((example) => example.id === 'ios-native-showcase')
-  assert.equal(ios.name, 'iOS Native Showcase')
-  assert.equal(ios.description, 'native iOS controls showcase')
-  assert.equal(ios.targets.ios, true)
-  assert.equal(formatStarterChoice(ios), 'iOS Native Showcase - native iOS controls showcase [ios]')
-
-  const macos = examples.find((example) => example.id === 'notes-native')
-  assert.equal(macos.description, 'native macOS notes app')
-  assert.equal(macos.targets.macos, true)
-  assert.equal(formatStarterChoice(macos), 'geaNotes - native macOS notes app [macos]')
+test('example paths stay inside the selected repository', () => {
+  assert.deepEqual(exampleLocation('photo-frame'), {
+    repo: 'https://github.com/geastack/examples.git', path: 'apps/photo-frame'
+  })
+  assert.equal(exampleLocation('notification-center/relay').path, 'apps/notification-center/relay')
+  assert.deepEqual(exampleLocation('waveshare/epaper-1.69-er2/photo-frame'), {
+    repo: 'https://github.com/geastack/waveshare.git', path: 'epaper-1.69-er2/photo-frame'
+  })
+  for (const id of ['../foo', '/root', 'a//b', 'a/../b', 'a/*', '-b', 'C:\\name', 'https://host/project']) {
+    assert.throws(() => exampleLocation(id), /Invalid example path/)
+  }
 })
 
 test('picker and fallback summary respect configured targets and opt-outs', (t) => {
   const { root } = createFixture(t)
   const targets = { web: true, esp32: { build: {} }, rp2350: { boards: {} }, ios: { enabled: false }, android: false }
-  writeJson(`${root}/examples/catalog.json`, [{ id: 'Balls', path: 'apps/balls', targets }])
-  const [starter] = discoverGithubExamples({ cliPackageRoot: root })
+  writeJson(`${root}/gallery/apps/balls/package.json`, { gea: { name: 'Balls', targets } })
+  const [starter] = discoverGithubExamples(path.join(root, 'gallery'))
   assert.equal(starter.description, 'Targets: web, esp32, rp2350')
   assert.equal(formatStarterChoice(starter), 'Balls - Targets: web, esp32, rp2350 [web, esp32, rp2350]')
 })

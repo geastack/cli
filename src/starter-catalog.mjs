@@ -1,9 +1,10 @@
-import { normalizeTargets } from './manifest.mjs'
+import { discoverAppsInRoot, normalizeTargets } from './manifest.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 
+import { ExitCode, fail } from './errors.mjs'
 import { exists, readJson } from './fs-utils.mjs'
 
 const defaultExamplesRepo = 'https://github.com/geastack/examples.git'
@@ -37,50 +38,97 @@ export function discoverBundledStarters(ctx) {
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
-export function discoverGithubExamples(ctx, env = process.env) {
-  const catalogPath = path.join(ctx.cliPackageRoot, 'examples', 'catalog.json')
-  if (!exists(catalogPath)) return []
-  const catalog = readJson(catalogPath)
-  const repo = env.GEA_EXAMPLES_REPO || defaultExamplesRepo
-  const ref = env.GEA_EXAMPLES_REF || defaultExamplesRef
-  const entries = Array.isArray(catalog) ? catalog : catalog.examples || []
-  return entries.flatMap((entry) => githubExampleFromCatalogEntry(entry, { repo, ref }))
-    .sort((a, b) => a.name.localeCompare(b.name))
+// A short name addresses apps/<name>. Groups in Examples are one level deep.
+// A longer path names an organization repository followed by its app folder.
+export function exampleLocation(id) {
+  if (typeof id !== 'string') fail('--example requires an app name or path.', ExitCode.usage)
+  const parts = id.split('/')
+  if (!parts.every((part) => /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(part))) {
+    fail(`Invalid example path '${id}'. Use an app name, group/app or repository/board/app.`, ExitCode.usage)
+  }
+  if (parts.length <= 2) return { repo: defaultExamplesRepo, path: `apps/${id}` }
+  const [repo, ...dirs] = parts
+  return { repo: `https://github.com/geastack/${repo}.git`, path: dirs.join('/') }
 }
 
-export function copyStarterFiles(sourceDir, targetDir, repoRoot = null) {
+export function discoverGithubExamples(root) {
+  const apps = path.resolve(root, 'apps')
+  return discoverAppsInRoot(root)
+    .filter((app) => isInside(app.root, apps))
+    .map((app) => ({
+      id: path.relative(apps, app.root).split(path.sep).join('/'),
+      name: app.name,
+      targets: app.targets,
+      description: app.manifest.description || app.manifest.launcher?.description || app.packageJson.description || targetSummary(app.targets)
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+}
+
+export function copyStarterFiles(sourceDir, targetDir, root = sourceDir, materialize = exists) {
   fs.cpSync(sourceDir, targetDir, {
     recursive: true,
-    filter: (source) => !excludedNames.has(path.basename(source))
+    dereference: true,
+    filter(file) {
+      if (file !== sourceDir && excludedNames.has(path.basename(file))) return false
+      if (!fs.lstatSync(file).isSymbolicLink()) return true
+      // An icon can link to another app. Copy its contents before the
+      // temporary checkout goes away, but never follow a link outside it.
+      const linked = path.resolve(path.dirname(file), fs.readlinkSync(file))
+      if (!isInside(linked, root) || !materialize(linked) ||
+          !isInside(fs.realpathSync(linked), root) || !fs.statSync(linked).isFile()) {
+        fail(`Invalid starter file link: ${path.relative(sourceDir, file)}`, ExitCode.usage)
+      }
+      return true
+    }
   })
-  if (repoRoot) vendorSharedAssets(sourceDir, targetDir, repoRoot)
 }
 
-// Examples share fonts and images from the repository root (examples/assets),
-// referenced as `../../../assets/fonts/Inter-Regular.ttf`. A copied app stands
-// alone, so every such file it references is copied into the project under the
-// same repository-relative path and the reference is rewritten to point there.
-const SHARED_ASSET_SOURCE = /\.(css|tsx?|jsx?|html)$/
-const SHARED_ASSET_REFERENCE = /(['"(])((?:\.\.\/)+[^'"()\s]+)(?=['")])/g
+// Copy the files reached by relative references outside an example, including
+// extensionless imports of shared TypeScript. Keep the repository layout for
+// those files so their own relative references still work.
+const relativeReference = /(['"(])(\.\.?\/[^'"()\s]+)(?=['")])/g
+const moduleSuffixes = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx', '/index.js']
 
-function vendorSharedAssets(sourceDir, targetDir, repoRoot) {
-  for (const file of listFiles(targetDir)) {
-    if (!SHARED_ASSET_SOURCE.test(file)) continue
-    const relative = path.relative(targetDir, file)
-    const originalDir = path.dirname(path.join(sourceDir, relative))
+function vendorSharedFiles(source, target, root, materialize) {
+  const localPath = (file) => path.join(target, path.relative(isInside(file, source) ? source : root, file))
+  const pending = new Set(listFiles(source))
+  const modules = path.join(root, 'node_modules')
+  const imports = new Map()
+  const scripts = []
+  for (const original of pending) {
+    const file = localPath(original)
+    if (!isInside(original, source)) {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.copyFileSync(original, file)
+    }
+    const config = path.basename(file) === 'tsconfig.json'
+    if (!config && !/\.(css|tsx?|[cm]?jsx?|html)$/.test(file)) continue
     const text = fs.readFileSync(file, 'utf8')
-    const rewritten = text.replace(SHARED_ASSET_REFERENCE, (match, quote, reference) => {
-      const resolved = path.resolve(originalDir, reference)
-      if (isInside(resolved, sourceDir) || !isInside(resolved, repoRoot)) return match
-      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return match
-      const destination = path.join(targetDir, path.relative(repoRoot, resolved))
-      fs.mkdirSync(path.dirname(destination), { recursive: true })
-      fs.copyFileSync(resolved, destination)
-      let local = path.relative(path.dirname(file), destination).split(path.sep).join('/')
-      if (!local.startsWith('.')) local = `./${local}`
-      return `${quote}${local}`
+    const rewritten = text.replace(relativeReference, (match, quote, reference) => {
+      const resolved = path.resolve(path.dirname(original), reference)
+      if (config) {
+        if (!isInside(resolved, modules)) return match
+        return quote + path.relative(path.dirname(file), path.join(target, 'node_modules', path.relative(modules, resolved))).split(path.sep).join('/')
+      }
+      if (!isInside(resolved, root) || (isInside(resolved, source) && isInside(original, source))) return match
+      const dep = moduleSuffixes.map((ext) => resolved + ext).find((candidate) =>
+        materialize(candidate) && fs.statSync(candidate).isFile())
+      if (!dep || !isInside(fs.realpathSync(dep), root)) return match
+      pending.add(dep)
+      let local = path.relative(path.dirname(file), localPath(resolved)).split(path.sep).join('/')
+      if (!local.startsWith('.')) local = './' + local
+      if (local !== reference) imports.set(reference, local)
+      return quote + local
     })
     if (rewritten !== text) fs.writeFileSync(file, rewritten)
+    if (/\.test\.[cm]?js$/.test(file)) scripts.push(file)
+  }
+  // Test module maps use the source's import specifier as a key.
+  for (const file of scripts) {
+    const text = fs.readFileSync(file, 'utf8')
+    const updated = text.replace(/\[(['"])(\.\.\/[^'"]+)\1\]/g, (match, quote, key) =>
+      imports.has(key) ? '[' + quote + imports.get(key) + quote + ']' : match)
+    if (updated !== text) fs.writeFileSync(file, updated)
   }
 }
 
@@ -100,31 +148,57 @@ export function formatStarterChoice(starter) {
   return `${starter.name} - ${starter.description}${targets ? ` [${targets}]` : ''}`
 }
 
-export function fetchGithubExample(example, targetDir, options = {}) {
-  const repo = options.repo || example.repo
-  const ref = options.ref || example.ref || 'main'
-  if (!repo) throw new Error(`Example '${example.id}' does not define a GitHub repository.`)
-
-  if (isDirectory(repo)) {
-    const sourceDir = path.join(repo, example.path)
-    if (!isDirectory(sourceDir)) throw new Error(`Example '${example.id}' was not found at ${sourceDir}.`)
-    copyStarterFiles(sourceDir, targetDir, repo)
-    return
-  }
-
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gea-example-'))
+// Keep the picker and its selected app on the same revision. A direct request
+// skips the manifest scan entirely, including when using a local source.
+export async function withExampleRepository(id, options, use) {
+  const location = id ? exampleLocation(id) : null
+  const repo = options.repo || location?.repo || defaultExamplesRepo
+  const ref = options.ref || defaultExamplesRef
+  const local = path.resolve(options.cwd, repo)
+  if (isDirectory(local)) return use(fs.realpathSync(local), () => exists)
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gea-example-')))
   try {
-    runGit(['clone', '--depth', '1', '--filter=blob:none', '--sparse', '--branch', ref, repo, tmp], options)
-    // The shared fonts and images live in the repository's assets/ folder.
-    runGit(['-C', tmp, 'sparse-checkout', 'set', example.path, 'assets'], options)
-    // A dry run only prints the git commands, so there is nothing to copy.
-    if (options.dryRun) return
-    const sourceDir = path.join(tmp, example.path)
-    if (!isDirectory(sourceDir)) throw new Error(`Example '${example.id}' was not found in ${repo} at ${example.path}.`)
-    copyStarterFiles(sourceDir, targetDir, tmp)
+    runGit(['clone', '--depth', '1', '--filter=blob:none', '--sparse', '--branch', ref, '--', repo, tmp], options)
+    const checkout = (...patterns) => runGit(['-C', tmp, 'sparse-checkout', 'set', '--no-cone', ...patterns], options)
+    if (!id) checkout('/apps/*/package.json', '/apps/*/*/package.json')
+    return await use(tmp, (folder) => {
+      checkout(`/${folder}/`)
+      if (options.dryRun) return
+      // The index also lists blobs outside the sparse checkout. Only fetch
+      // shared files the selected app actually references.
+      const tracked = new Set(runGit(['-C', tmp, 'ls-files', '-z'], options, true).split('\0'))
+      return (file) => {
+        if (exists(file)) return true
+        const relative = path.relative(tmp, file).split(path.sep).join('/')
+        if (!tracked.has(relative)) return false
+        runGit(['-C', tmp, 'sparse-checkout', 'add', '/' + relative], options)
+        return exists(file)
+      }
+    })
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
+}
+
+export function copyExample(root, folder, targetDir, materialize) {
+  const source = path.join(root, folder)
+  const manifest = path.join(source, 'package.json')
+  if (!exists(manifest) || !isInside(fs.realpathSync(manifest), fs.realpathSync(root))) {
+    fail(`No Gea example at '${folder}'. Expected ${folder}/package.json.`, ExitCode.usage)
+  }
+  const pkg = readJson(manifest)
+  if (!pkg.gea || typeof pkg.gea !== 'object') fail(`Missing gea manifest in ${folder}/package.json.`, ExitCode.usage)
+  const entry = pkg.gea.entry || 'index.tsx'
+  if (typeof entry !== 'string') fail(`Invalid gea.entry in ${folder}/package.json.`, ExitCode.usage)
+  const file = path.resolve(source, entry)
+  if (!isInside(file, source) || !exists(file) || !fs.statSync(file).isFile() ||
+      !isInside(fs.realpathSync(file), fs.realpathSync(source))) {
+    fail(`Invalid or missing example entry '${entry}' in ${folder}.`, ExitCode.usage)
+  }
+  if (isInside(targetDir, source)) fail('Create the app outside its source folder.', ExitCode.usage)
+  copyStarterFiles(source, targetDir, root, materialize)
+  vendorSharedFiles(source, targetDir, root, materialize)
+  return { name: pkg.gea.name || pkg.name || path.basename(folder), entry }
 }
 
 function targetSummary(targets = {}) {
@@ -169,33 +243,6 @@ function bundledStarterFromCatalogEntry(entry, startersRoot) {
   }].filter((starter) => starter.id && starter.name)
 }
 
-function githubExampleFromCatalogEntry(entry, source) {
-  if (!entry || typeof entry !== 'object') return []
-  const id = String(entry.id || '')
-  const examplePath = String(entry.path || '')
-  if (!id || !examplePath || examplePath.startsWith('/') || examplePath.includes('..')) return []
-  const targets = entry.targets && typeof entry.targets === 'object' ? entry.targets : {}
-  return [{
-    id,
-    name: String(entry.name || id),
-    description: String(entry.description || targetSummary(targets)),
-    source: 'github',
-    repo: source.repo,
-    ref: source.ref,
-    path: examplePath,
-    entry: String(entry.entry || 'index.tsx'),
-    runtime: String(entry.runtime || 'gea'),
-    targets,
-    manifest: {
-      description: String(entry.description || targetSummary(targets)),
-      entry: String(entry.entry || 'index.tsx'),
-      runtime: String(entry.runtime || 'gea'),
-      targets
-    },
-    packageJson: {}
-  }]
-}
-
 function readOptionalJson(filePath) {
   if (!exists(filePath)) return {}
   try {
@@ -218,7 +265,7 @@ function isDirectory(filePath) {
   }
 }
 
-function runGit(args, options) {
+function runGit(args, options, capture = false) {
   if (options.dryRun) {
     options.stdout?.(['git', ...args].join(' '))
     return
@@ -226,8 +273,10 @@ function runGit(args, options) {
   const result = spawnSync('git', args, {
     cwd: options.cwd || process.cwd(),
     env: options.env || process.env,
-    stdio: 'inherit'
+    encoding: 'utf8',
+    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit'
   })
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed with exit code ${result.status ?? 1}`)
+  return result.stdout
 }
