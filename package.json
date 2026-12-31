@@ -1,6 +1,6 @@
 {
   "name": "@geastack/cli",
-  "version": "0.1.155",
+  "version": "0.1.156",
   "description": "Command-line front door for GeaStack apps, targets, and local toolchains.",
   "license": "Apache-2.0",
   "repository": {
@@ -26,7 +26,6 @@
     "bin/",
     "src/",
     "starters/",
-    "examples/",
     "docs/",
     "README.md"
   ],

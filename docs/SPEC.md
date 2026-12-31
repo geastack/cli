@@ -209,12 +209,23 @@ Interactive starter choices must explain the tradeoff in-line:
 - `Example application`: fetch a selected app from `geastack/examples`, then rewrite
   package name, app id, dependencies, and board config for the new project.
 
-Rich example choices come from the hard-coded `examples/catalog.json`
-included in the `@geastack/cli` package. The package does not vendor rich
-example source files; it fetches the selected example from GitHub when the user
-chooses it. Native examples are first-class catalog entries: an iOS example must
-preserve `gea.targets.ios: true` so `npx gea build --target ios` routes through
-the Apple backend, and a macOS example must preserve `gea.targets.macos: true`.
+The example picker reads the current `gea` manifests from `geastack/examples`
+when opened. It uses the same revision to copy the chosen app. Blank and bundled
+starters work offline. Direct names skip the picker and its manifest scan.
+
+```sh
+gea create my-watch --example watch
+gea create my-frame --example photo-frame
+gea create my-relay --example notification-center/relay
+gea create my-er2 --example waveshare/epaper-1.69-er2/photo-frame
+```
+
+A name or `group/app` selects a directory under `geastack/examples/apps/`.
+A path with three or more components selects a GeaStack repository followed by
+a directory relative to its root. The bundled `counter` keeps precedence.
+`--examples-repo` and `--examples-ref` override the repository and Git branch
+or tag. A local repository path reads its working tree. The generated project
+keeps the manifest entry and target settings unless overridden by `--targets`.
 
 ## App Manifest
 

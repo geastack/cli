@@ -14,7 +14,7 @@ test('package metadata publishes scoped public npm packages with a local gea bin
   assert.equal(geaPackage.bin.gea, 'bin/gea.mjs')
   assert.equal(geaPackage.exports['./create'], './src/create-geastack.mjs')
   assert.ok(geaPackage.files.includes('starters/'))
-  assert.ok(geaPackage.files.includes('examples/'))
+  assert.ok(!geaPackage.files.includes('examples/'))
 
   assert.equal(createPackage.name, 'create-geastack')
   assert.equal(createPackage.private, undefined)

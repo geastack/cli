@@ -13,7 +13,9 @@ import {
   copyStarterFiles,
   discoverBundledStarters,
   discoverGithubExamples,
-  fetchGithubExample,
+  copyExample,
+  exampleLocation,
+  withExampleRepository,
   formatStarterChoice
 } from './starter-catalog.mjs'
 
@@ -54,7 +56,8 @@ export async function runCreateGeastack(argv, io = {}) {
   const displayName = option(parsed, 'name', titleFromId(appId))
   const coreDependency = option(parsed, 'core-dependency') || coreDependencyDefault
   const cliDependency = option(parsed, 'cli-dependency') || `^${cliVersion}`
-  const starter = await resolveStarter(ctx, parsed, io)
+  const starter = await resolveStarter(ctx, parsed, io, targetDir)
+  if (starter.kind === 'preview') return 0
   const entry = projectRelativePath(starter.starter?.entry || starter.example?.entry || 'src/index.tsx', 'entry')
 
   fs.mkdirSync(targetDir, { recursive: true })
@@ -66,21 +69,10 @@ export async function runCreateGeastack(argv, io = {}) {
     copyStarterFont(path.join(targetDir, 'assets', 'fonts'))
   } else if (starter.kind === 'bundled') {
     copyStarterFiles(starter.starter.root, targetDir)
-  } else if (starter.kind === 'example') {
-    const repo = option(parsed, 'examples-repo') || env.GEA_EXAMPLES_REPO || starter.example.repo
-    const ref = option(parsed, 'examples-ref') || env.GEA_EXAMPLES_REF || starter.example.ref
-    fetchGithubExample(starter.example, targetDir, {
-      repo,
-      ref,
-      env,
-      cwd,
-      dryRun: flag(parsed, 'dry-run'),
-      stdout
-    })
   }
 
   const sourcePackage = readPackageJson(targetDir)
-  const sourceManifest = sourcePackage.gea || starter.manifest || starter.starter?.manifest || starter.example?.manifest || {}
+  const sourceManifest = sourcePackage.gea || starter.manifest || starter.starter?.manifest || {}
   const requestedTargets = optionList(parsed, 'targets')
   const targets = requestedTargets.length > 0
     ? targetManifest(requestedTargets)
@@ -142,10 +134,9 @@ export async function runCreateGeastack(argv, io = {}) {
   return 0
 }
 
-async function resolveStarter(ctx, parsed, io) {
+async function resolveStarter(ctx, parsed, io, targetDir) {
   const interactive = canPrompt(io) && !flag(parsed, 'yes')
   const bundled = discoverBundledStarters(ctx)
-  const examples = discoverGithubExamples(ctx, io.env || process.env)
   // Naming an example is already the choice of the example starter, so
   // --example <id> works alone; only a contradicting --starter is an error.
   const requestedExample = option(parsed, 'example') || option(parsed, 'from-example') || ''
@@ -158,7 +149,7 @@ async function resolveStarter(ctx, parsed, io) {
   try {
     // Each nested question offers Back, which returns to the top menu.
     while (true) {
-      const starter = await resolveStarterOnce({ ctx, parsed, io, interactive, bundled, examples, requested, prompt })
+      const starter = await resolveStarterOnce({ parsed, io, interactive, bundled, targetDir, requested, prompt })
       if (starter !== BACK) return starter
     }
   } finally {
@@ -166,8 +157,8 @@ async function resolveStarter(ctx, parsed, io) {
   }
 }
 
-async function resolveStarterOnce({ parsed, interactive, bundled, examples, requested, prompt }) {
-  const mode = requested || await chooseStarterMode({ interactive, prompt, bundled, examples })
+async function resolveStarterOnce({ parsed, io, interactive, bundled, targetDir, requested, prompt }) {
+  const mode = requested || await chooseStarterMode({ interactive, prompt, bundled })
 
   if (mode === 'empty') {
     const requestedTargets = optionList(parsed, 'targets')
@@ -203,28 +194,42 @@ async function resolveStarterOnce({ parsed, interactive, bundled, examples, requ
     fail(`Unknown starter '${mode}'. Expected counter, blank, or example.`, ExitCode.usage)
   }
 
-  // The gallery is every complete app the CLI can copy: bundled starters
-  // first, then the GitHub examples.
-  const gallery = [
-    ...bundled.map((starter) => ({ kind: 'bundled', starter, id: starter.id, entry: starter })),
-    ...examples.map((example) => ({ kind: 'example', example, id: example.id, entry: example }))
-  ]
-  if (gallery.length === 0) fail('No example applications are available. Use --starter blank.', ExitCode.usage)
-
-  const requestedExample = option(parsed, 'example') || option(parsed, 'from-example') || ''
-  const picked = requestedExample
-    ? gallery.find((candidate) => candidate.id === requestedExample)
-    : await chooseExample({ interactive, prompt, gallery, back: !requested })
-  if (picked === BACK) return BACK
-  if (!picked) {
-    const available = gallery.map((candidate) => candidate.id).join(', ')
-    fail(`Unknown starter example '${requestedExample}'. Available examples: ${available}`, ExitCode.usage)
+  const requestedId = option(parsed, 'example') || option(parsed, 'from-example') || ''
+  const local = bundled.find((candidate) => candidate.id === requestedId)
+  if (local) return { kind: 'bundled', starter: local }
+  if (!requestedId && !interactive) {
+    fail('Choosing an example in a non-interactive shell requires --example <id>.', ExitCode.usage)
   }
 
-  return picked.kind === 'bundled' ? { kind: 'bundled', starter: picked.starter } : { kind: 'example', example: picked.example }
+  const env = io.env || process.env
+  const options = {
+    repo: option(parsed, 'examples-repo') || env.GEA_EXAMPLES_REPO,
+    ref: option(parsed, 'examples-ref') || env.GEA_EXAMPLES_REF,
+    env, cwd: io.cwd || process.cwd(), stdout: io.stdout || console.log, dryRun: flag(parsed, 'dry-run')
+  }
+  return withExampleRepository(requestedId, options, async (root, checkout) => {
+    let id = requestedId
+    if (!id) {
+      const gallery = [...bundled, ...discoverGithubExamples(root)]
+      if (!gallery.length) fail('No example applications are available. Use --starter blank.', ExitCode.usage)
+      id = await choose(prompt, {
+        message: 'Example to copy',
+        choices: gallery.map((entry) => ({ value: entry.id, label: formatStarterChoice(entry) })),
+        defaultValue: gallery[0].id,
+        back: !requested
+      })
+      if (id === BACK) return BACK
+      const starter = bundled.find((candidate) => candidate.id === id)
+      if (starter) return { kind: 'bundled', starter }
+    }
+    const folder = exampleLocation(id).path
+    const materialize = checkout(folder)
+    if (options.dryRun) return { kind: 'preview' }
+    return { kind: 'example', example: { id, ...copyExample(root, folder, targetDir, materialize) } }
+  })
 }
 
-async function chooseStarterMode({ interactive, prompt, bundled, examples }) {
+async function chooseStarterMode({ interactive, prompt, bundled }) {
   if (!interactive) return bundled.length > 0 ? 'counter' : 'empty'
   return choose(prompt, {
     message: 'What do you want to build?',
@@ -234,29 +239,14 @@ async function chooseStarterMode({ interactive, prompt, bundled, examples }) {
         label: 'Blank application',
         description: 'A minimal screen for building your own Gea application.'
       },
-      ...(bundled.length > 0 || examples.length > 0 ? [{
+      {
         value: 'example',
         label: 'Example application',
         description: 'Choose a complete application from the GeaStack example gallery.'
-      }] : [])
+      }
     ],
     defaultValue: 'empty'
   })
-}
-
-async function chooseExample({ interactive, prompt, gallery, back }) {
-  if (!interactive) {
-    fail('Choosing an example in a non-interactive shell requires --example <id>.', ExitCode.usage)
-  }
-  const id = await choose(prompt, {
-    message: 'Example to copy',
-    choices: gallery.map((candidate) => ({ value: candidate.id, label: formatStarterChoice(candidate.entry) })),
-    defaultValue: gallery[0].id,
-    back
-  })
-  if (id === BACK) return BACK
-
-  return gallery.find((candidate) => candidate.id === id) || null
 }
 
 async function chooseBlankTarget(prompt, { back }) {
@@ -351,6 +341,13 @@ function targetManifestFromObject(targets = {}) {
   return Object.fromEntries(names.map((name) => [name, targetSetting(targets, name)]))
 }
 
+// A GeaStack package linked to a sibling checkout in the source workspace
+// must resolve through npm when the example is installed on its own.
+function standaloneDependencies(dependencies = {}) {
+  return Object.fromEntries(Object.entries(dependencies).map(([name, version]) =>
+    [name, name.startsWith('@geastack/') && /^(file|workspace):/.test(version) ? 'latest' : version]))
+}
+
 function packageJson({ appId, displayName, targets, entry, coreDependency, cliDependency, sourcePackage = {}, sourceManifest = {} }) {
   const geaManifest = {
     ...sourceManifest,
@@ -369,10 +366,10 @@ function packageJson({ appId, displayName, targets, entry, coreDependency, cliDe
     scripts: {
       ...(sourcePackage.scripts || {}),
       ...(targets.web ? { dev: 'gea dev', build: 'gea build --target web' } : {}),
-      check: 'tsc --noEmit'
+      check: sourcePackage.scripts?.check || 'tsc --noEmit'
     },
     dependencies: {
-      ...(sourcePackage.dependencies || {}),
+      ...standaloneDependencies(sourcePackage.dependencies),
       '@geajs/core': sourcePackage.dependencies?.['@geajs/core'] || '^1.5.1',
       '@geastack/core': coreDependency,
       '@geastack/cli': cliDependency,
@@ -381,7 +378,7 @@ function packageJson({ appId, displayName, targets, entry, coreDependency, cliDe
       ...(targets.macos || targets.ios || targets.tvos || targets.watchos ? { '@geastack/apple': sourcePackage.dependencies?.['@geastack/apple'] || appleDependencyDefault } : {})
     },
     devDependencies: {
-      ...(sourcePackage.devDependencies || {}),
+      ...standaloneDependencies(sourcePackage.devDependencies),
       typescript: !sourcePackage.devDependencies?.typescript || ['latest', '*'].includes(sourcePackage.devDependencies.typescript)
         ? typescriptDependencyDefault
         : sourcePackage.devDependencies.typescript,
@@ -637,7 +634,7 @@ derives the source layout, targets, and runtime configuration from your choice.
 
 Options:
   --starter counter|blank|example
-  --example <example-id>          copy this gallery example (implies --starter example)
+  --example <path>                app, group/app or repository/board/app under geastack
   --no-install
 
 Automation options:
