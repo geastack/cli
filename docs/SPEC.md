@@ -217,7 +217,7 @@ starters work offline. Direct names skip the picker and its manifest scan.
 gea create my-watch --example watch
 gea create my-frame --example photo-frame
 gea create my-relay --example notification-center/relay
-gea create my-er2 --example waveshare/epaper-1.69-er2/photo-frame
+gea create my-er2 --example waveshare/epaper-1.69-er2/er2-check
 ```
 
 A name or `group/app` selects a directory under `geastack/examples/apps/`.

@@ -44,8 +44,19 @@ for (const starter of ['blank', 'counter', 'sky-hop']) {
         assert.ok(virtual(target))
         files.set(target, '')
       })
-      t.mock.method(fs, 'cpSync', (_, target) => {
+      t.mock.method(fs, 'cpSync', (source, target, { filter }) => {
         assert.equal(target, root)
+        // The shared-file resolver walks the source tree and reads each copied
+        // module at its destination. Mirror the filtered tree in memory.
+        function copy(dir) {
+          for (const entry of realReaddir(dir, { withFileTypes: true })) {
+            const file = path.join(dir, entry.name)
+            if (!filter(file)) continue
+            if (entry.isDirectory()) copy(file)
+            else files.set(path.join(target, path.relative(source, file)), realRead(file, 'utf8'))
+          }
+        }
+        copy(source)
         files.set(path.join(root, 'package.json'), JSON.stringify(sourcePackage))
         files.set(path.join(root, 'tsconfig.json'), JSON.stringify({ compilerOptions: { jsx: 'preserve', ignoreDeprecations: '6.0' } }))
       })

@@ -104,7 +104,7 @@ board metadata use the target ID as the label and suggested alias.
 flowchart TD
   setup["npx gea setup"] --> mode{"Mode?"}
 
-  mode -->|"--esp-idf"| directIdf["Install or check ESP-IDF v6.0.2<br/>(--idf-version installs another release)<br/>plus the 6.2-dev line the ESP32-S31 builds with"]
+  mode -->|"--esp-idf"| directIdf["Install or check ESP-IDF v6.1.1<br/>(--idf-version installs another release)"]
   mode -->|"--board alias"| directBoard["Configure the build for that board alias"]
   mode -->|"--target target-id"| directTarget["Configure the build for that target directly"]
 

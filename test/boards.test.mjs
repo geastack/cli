@@ -829,6 +829,8 @@ test('the Waveshare ESP32-P4 knob drives its plain-ESP32 radio through esp-extco
 
   const cmake = renderTargetCmake(target, '/out')
   assert.match(cmake, /set\(GEA_CUSTOM_TARGET_HAS_EXTCONN_WIRELESS 1\)/)
+  assert.match(cmake, /chip_bindings\/haptics\/drv8837\.cpp/)
+  assert.match(cmake, /set\(GEA_CUSTOM_TARGET_REQUIRES [^)]*esp_driver_gptimer esp_hal_systimer\b/)
   assert.match(cmake, /chip_bindings\/rtc\/pcf85063\.cpp/)
 })
 

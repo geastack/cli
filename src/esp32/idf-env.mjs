@@ -69,9 +69,7 @@ function matchesDefaultVersion(dir, defaultVersion) {
 // newest stable installation. Callers can request a minimum version instead.
 // Builds pass the exact defaultVersion their board needs, and the board wins:
 // IDF_PATH, like the export-script hints, is used only when it is that
-// version. A shell that exports IDF_PATH for one board must not make every
-// other board build with an installation that cannot compile it (6.0.2 has no
-// ESP32-S31 toolchain, so a Mosaico build there fails at configure).
+// version. An older shell export must not override the pinned SDK.
 export function findEspIdf(env = process.env, home = os.homedir(), { minVersion = '', defaultVersion = '' } = {}) {
   const accepts = (dir) => meetsMinimum(dir, minVersion) && matchesDefaultVersion(dir, defaultVersion)
   const explicit = [env.IDF_PATH, envExportDir(env.GEA_EMBEDDED_IDF_EXPORT), envExportDir(env.ESP_IDF_EXPORT)]

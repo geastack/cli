@@ -96,7 +96,7 @@ test('ESP-IDF activation runs idf_tools export from the installed python env, ne
   assert.equal(findEspIdf(fixture.env), fixture.env.IDF_PATH)
   assert.equal(findIdfPythonEnv(fixture.env.IDF_PATH, fixture.env), fixture.env.IDF_PYTHON_ENV_PATH)
   const idf = activateEspIdf({ env: fixture.env })
-  assert.equal(idf.version.full, '6.0.2')
+  assert.equal(idf.version.full, '6.1.1')
   assert.equal(idf.python, fixture.python)
   assert.equal(idf.env.OPENOCD_SCRIPTS, '/fake/openocd/scripts')
   assert.equal(idf.env.IDF_PATH, fixture.env.IDF_PATH)
@@ -107,8 +107,6 @@ test('ESP-IDF activation runs idf_tools export from the installed python env, ne
 })
 
 test('ESP-IDF discovery keeps stable installs by default and honours a target minimum', (t) => {
-  // A preview chip (ESP32-S31) needs IDF master; installing it must not move
-  // every other board onto a pre-release toolchain.
   const fixture = createFixture(t)
   const home = path.join(fixture.root, 'idf-home')
   const install = (name, major, minor) => {
@@ -121,7 +119,7 @@ test('ESP-IDF discovery keeps stable installs by default and honours a target mi
     )
     return dir
   }
-  const stable = install('esp-idf-v6.0.2', 6, 0)
+  const stable = install('esp-idf-v6.1', 6, 1)
   const preview = install('esp-idf-v6.2-dev', 6, 2)
   assert.equal(findEspIdf({}, home), stable)
   assert.equal(findEspIdf({}, home, { minVersion: '6.2' }), preview)
@@ -130,7 +128,7 @@ test('ESP-IDF discovery keeps stable installs by default and honours a target mi
   assert.equal(findEspIdf({}, home, { minVersion: '7.0' }), '')
 })
 
-test('builds default only Mosaico to 6.2-dev and the board wins over IDF_PATH', (t) => {
+test('builds share one stable release across chips and the board wins over IDF_PATH', (t) => {
   const fixture = createFixture(t)
   const stable = fixture.env.IDF_PATH
   const install = (name, minor, patch) => {
@@ -139,75 +137,61 @@ test('builds default only Mosaico to 6.2-dev and the board wins over IDF_PATH', 
     writeFileSync(path.join(dir, 'tools/cmake/version.cmake'), `set(IDF_VERSION_MAJOR 6)\nset(IDF_VERSION_MINOR ${minor})\nset(IDF_VERSION_PATCH ${patch})\n`)
     return dir
   }
+  const previous = install('esp-idf-v6.0.2', 0, 2)
   const preview = install('esp-idf-v6.2-dev', 2, 0)
   const newer = install('esp-idf-v6.3.0', 3, 0)
   install('esp-idf-v6.3-dev', 3, 0)
   install('esp-idf-v6.2.0', 2, 0)
-  install('esp-idf-v6.0.2-rc1', 0, 2)
-  for (const minor of ['6.0', '6.2']) {
+  install('esp-idf-v6.1.1-rc1', 1, 1)
+  for (const minor of ['6.1', '6.2']) {
     cpSync(fixture.env.IDF_PYTHON_ENV_PATH, path.join(fixture.root, '.espressif/python_env', `idf${minor}_py3.11_env`), { recursive: true })
   }
 
-  const targets = ['esp32-s3-touch-amoled-2.06', 'esp32-s3-touch-amoled-1.8', 'esp32', 'esp32-p4', 'custom-target']
+  const targets = ['esp32-s31-espressif-mosaico', 'esp32-s31-waveshare-touch-lcd-4.3c', 'esp32-s3-touch-amoled-2.06', 'esp32-s3-touch-amoled-1.8', 'esp32', 'esp32-p4', 'custom-target']
   for (const target of targets) {
-    assert.equal(espIdfVersionForTarget(target), '6.0.2')
+    assert.equal(espIdfVersionForTarget(target), '6.1.1')
     const idf = requireEspIdf({ ...fixture.env, IDF_PATH: '', IDF_PYTHON_ENV_PATH: '' }, () => {}, { target, idfVersion: '6.2' })
     assert.equal(idf.idfDir, stable)
-    assert.equal(idf.version.full, '6.0.2')
-    assert.match(path.basename(idf.pythonEnv), /^idf6\.0_py/)
+    assert.equal(idf.version.full, '6.1.1')
+    assert.match(path.basename(idf.pythonEnv), /^idf6\.1_py/)
     assert.equal(idf.env.IDF_PATH, stable)
     assert.equal(idf.env.IDF_PYTHON_ENV_PATH, idf.pythonEnv)
   }
 
-  const target = 'esp32-s31-espressif-mosaico'
-  assert.equal(espIdfVersionForTarget(target), '6.2-dev')
-  // A composed board on the esp32-s31 base needs the same preview IDF, whatever it is called.
-  assert.equal(espIdfVersionForTarget('esp32-s31-waveshare-touch-lcd-4.3c'), '6.2-dev')
-  assert.equal(espIdfVersionForTarget({ target: 'my-s31-board', idfTarget: 'esp32s31' }), '6.2-dev')
-  const idf = requireEspIdf({ ...fixture.env, IDF_PATH: '', IDF_PYTHON_ENV_PATH: '' }, () => {}, { target })
-  assert.equal(idf.idfDir, preview)
-  assert.equal(idf.version.majorMinor, '6.2')
-  assert.match(path.basename(idf.pythonEnv), /^idf6\.2_py/)
-  assert.equal(idf.env.IDF_PATH, preview)
-
+  const target = { target: 'my-s31-board', idfTarget: 'esp32s31' }
+  assert.equal(espIdfVersionForTarget(target), '6.1.1')
   for (const env of [{}, { GEA_EMBEDDED_IDF_EXPORT: path.join(preview, 'export.sh') }, { ESP_IDF_EXPORT: path.join(preview, 'export.sh') }]) {
-    assert.equal(findEspIdf(env, fixture.root, { defaultVersion: '6.0.2' }), stable)
+    assert.equal(findEspIdf(env, fixture.root, { defaultVersion: '6.1.1' }), stable)
     assert.equal(findEspIdf(env, fixture.root, { defaultVersion: '6.2-dev' }), preview)
   }
 
   // The board's version wins: IDF_PATH is used only when it is that version,
   // in both directions and whatever newer installation it names.
-  for (const override of [stable, preview, newer]) {
-    assert.equal(findEspIdf({ IDF_PATH: override }, fixture.root, { defaultVersion: '6.0.2' }), stable)
+  for (const override of [previous, stable, preview, newer]) {
+    assert.equal(findEspIdf({ IDF_PATH: override }, fixture.root, { defaultVersion: '6.1.1' }), stable)
     assert.equal(findEspIdf({ IDF_PATH: override }, fixture.root, { defaultVersion: '6.2-dev' }), preview)
   }
-  const stableLog = []
-  const stableShell = requireEspIdf(fixture.env, (line) => stableLog.push(line), { target })
-  assert.equal(stableShell.idfDir, preview)
-  assert.match(path.basename(stableShell.pythonEnv), /^idf6\.2_py/)
-  assert.ok(stableLog.some((line) => line.includes(`Ignoring IDF_PATH=${stable}`)), 'the ignored IDF_PATH is reported')
   const previewLog = []
   const previewShell = requireEspIdf({ ...fixture.env, IDF_PATH: preview, IDF_PYTHON_ENV_PATH: '' }, (line) => previewLog.push(line), { target: targets[0] })
   assert.equal(previewShell.idfDir, stable)
-  assert.equal(previewShell.version.full, '6.0.2')
+  assert.equal(previewShell.version.full, '6.1.1')
   assert.ok(previewLog.some((line) => line.includes(`Ignoring IDF_PATH=${preview}`)), 'the ignored IDF_PATH is reported')
   const matching = []
-  assert.equal(requireEspIdf({ ...fixture.env, IDF_PATH: preview, IDF_PYTHON_ENV_PATH: '' }, (line) => matching.push(line), { target }).idfDir, preview)
+  assert.equal(requireEspIdf(fixture.env, (line) => matching.push(line), target).idfDir, stable)
   assert.ok(!matching.some((line) => line.includes('Ignoring IDF_PATH')), 'a matching IDF_PATH is not reported as ignored')
 
   // Neither a newer release nor a release candidate may replace a missing pin.
   rmSync(stable, { recursive: true })
-  assert.equal(findEspIdf({}, fixture.root, { defaultVersion: '6.0.2' }), '')
-  assert.throws(() => requireEspIdf({ ...fixture.env, IDF_PATH: '' }, () => {}, { target: targets[0] }), /ESP-IDF 6\.0\.2 was not found/)
+  assert.equal(findEspIdf({}, fixture.root, { defaultVersion: '6.1.1' }), '')
+  assert.throws(() => requireEspIdf({ ...fixture.env, IDF_PATH: '' }, () => {}, target), /ESP-IDF 6\.1\.1 was not found/)
   rmSync(preview, { recursive: true })
   assert.equal(findEspIdf({}, fixture.root, { defaultVersion: '6.2-dev' }), '')
-  assert.throws(() => requireEspIdf(fixture.env, () => {}, { target }), /ESP-IDF 6\.2-dev was not found/)
 })
 
 test('an explicit Python environment from another IDF line is passed over', (t) => {
   const fixture = createFixture(t)
   const envRoot = path.join(fixture.root, '.espressif/python_env')
-  const matching = path.join(envRoot, 'idf6.0_py3.11_env')
+  const matching = path.join(envRoot, 'idf6.1_py3.11_env')
   const mismatched = path.join(envRoot, 'idf6.2_py3.11_env')
   cpSync(fixture.env.IDF_PYTHON_ENV_PATH, matching, { recursive: true })
   cpSync(fixture.env.IDF_PYTHON_ENV_PATH, mismatched, { recursive: true })
@@ -228,7 +212,7 @@ test('switching ESP-IDF installations invalidates the configure signature', asyn
   const configure = (selectedIdf) => ensureConfigured({ idf: selectedIdf, prepared, env: selectedIdf.env, stdout: () => {}, stderr: () => {} })
   assert.equal(await configure(idf), true)
   assert.equal(await configure(idf), false)
-  const otherDir = path.join(fixture.root, 'esp32/esp-idf-v6.0.2')
+  const otherDir = path.join(fixture.root, 'esp32/esp-idf-v6.1.1')
   cpSync(idf.idfDir, otherDir, { recursive: true })
   const other = activateEspIdf({ env: { ...fixture.env, IDF_PATH: otherDir } })
   assert.equal(await configure(other), true)
@@ -258,10 +242,10 @@ test('pointing the build at another compiler invalidates the configure signature
 })
 
 test('ESP-IDF version resolution: default pin, env/option override, and the acceptance rules', async () => {
-  assert.equal(DEFAULT_ESP_IDF_VERSION, 'v6.0.2')
+  assert.equal(DEFAULT_ESP_IDF_VERSION, 'v6.1.1')
 
   // No override: the pin, which is the release every build looks for.
-  assert.equal(await resolveEspIdfVersion({ env: {} }), 'v6.0.2')
+  assert.equal(await resolveEspIdfVersion({ env: {} }), 'v6.1.1')
   assert.equal(espIdfVersionForTarget('esp32-s3-waveshare-amoled-206'), DEFAULT_ESP_IDF_VERSION.slice(1), 'setup and builds name the same release')
 
   // --idf-version wins outright.
@@ -276,9 +260,9 @@ test('ESP-IDF version resolution: default pin, env/option override, and the acce
 
   // The pinned default is satisfied only by that exact release: a newer one
   // installs cleanly and is then refused by every build.
-  assert.equal(idfVersionSatisfiesTarget({ majorMinor: '6.0', full: '6.0.2' }, 'v6.0.2'), true)
-  assert.equal(idfVersionSatisfiesTarget({ majorMinor: '6.1', full: '6.1.1' }, 'v6.0.2'), false)
-  assert.equal(idfVersionSatisfiesTarget({ majorMinor: '6.0', full: '6.0.1' }, 'v6.0.2'), false)
+  assert.equal(idfVersionSatisfiesTarget({ majorMinor: '6.1', full: '6.1.1' }, 'v6.1.1'), true)
+  assert.equal(idfVersionSatisfiesTarget({ majorMinor: '6.1', full: '6.1.2' }, 'v6.1.1'), false)
+  assert.equal(idfVersionSatisfiesTarget({ majorMinor: '6.0', full: '6.0.1' }, 'v6.1.1'), false)
   assert.equal(idfVersionSatisfiesTarget({ majorMinor: '6.0', full: '6.0.2' }, 'v6.0.0'), true, 'a version asked for by name keeps the floor')
 
   // For a version asked for by name, acceptance is a floor on major.minor: newer, equal,
