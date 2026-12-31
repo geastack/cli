@@ -8,18 +8,11 @@ const VERSION_IN_TEXT = /v?(\d+)\.(\d+)\.(\d+)/i
 
 // The version GeaStack targets when nothing overrides it.
 // Bump this alongside board-script updates.
-export const DEFAULT_ESP_IDF_VERSION = 'v6.0.2'
+export const DEFAULT_ESP_IDF_VERSION = 'v6.1.1'
 
-// Build selection is target-specific; IDF_PATH counts only when it matches.
-// The ESP32-S31 exists only in ESP-IDF master (6.2-dev), as a preview target,
-// so every S31 board -- Mosaico or a composed one on the esp32-s31 base --
-// builds there. Takes a target id, or a board selection (whose idfTarget names
-// the chip whatever the board is called).
-export function espIdfVersionForTarget(target) {
-  const selection = target && typeof target === 'object' ? target : null
-  const id = String((selection ? selection.target : target) || '')
-  const s31 = selection?.idfTarget === 'esp32s31' || /^esp32-s31(-|$)/.test(id)
-  return s31 ? '6.2-dev' : DEFAULT_ESP_IDF_VERSION.slice(1)
+// All ESP32 targets, including the S31 preview, share the same SDK.
+export function espIdfVersionForTarget() {
+  return DEFAULT_ESP_IDF_VERSION.slice(1)
 }
 
 // Parses a strict `vX.Y.Z` release tag. Returns null for anything else,

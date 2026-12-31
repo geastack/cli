@@ -93,17 +93,29 @@ export async function runCreateGeastack(argv, io = {}) {
   if (targets.web) ensureFile(path.join(targetDir, 'index.html'), () => indexHtml(displayName, entry))
   fs.mkdirSync(path.join(targetDir, '.gea'), { recursive: true })
   writeJson(path.join(targetDir, '.gea', 'boards.json'), {})
-  ensureJson(path.join(targetDir, 'tsconfig.json'), () => tsconfigJson(targets))
-  if (/^(?:\^|~)?5\./.test(projectPackage.devDependencies.typescript)) {
-    const configPath = path.join(targetDir, 'tsconfig.json')
-    const config = readJson(configPath)
-    if (config.compilerOptions?.ignoreDeprecations === '6.0') {
-      config.compilerOptions.ignoreDeprecations = '5.0'
-      writeJson(configPath, config)
-    }
+  const configPath = path.join(targetDir, 'tsconfig.json')
+  ensureJson(configPath, () => tsconfigJson(targets))
+  const config = readJson(configPath)
+  let changed = false
+  if (/^(?:\^|~)?5\./.test(projectPackage.devDependencies.typescript) && config.compilerOptions?.ignoreDeprecations === '6.0') {
+    config.compilerOptions.ignoreDeprecations = '5.0'
+    changed = true
   }
   ensureFile(path.join(targetDir, '.gitignore'), gitignore)
-  if (targets.web) ensureFile(path.join(targetDir, 'vite.web.config.ts'), viteConfigTs)
+  const webConfig = 'vite.web.config.ts'
+  if (targets.web && !fs.existsSync(path.join(targetDir, webConfig))) {
+    ensureFile(path.join(targetDir, webConfig), viteConfigTs)
+    // Keep the generated build tool's Node globals out of the app's type environment.
+    if (!config.exclude?.includes(webConfig) && !config.extends) {
+      config.exclude ??= ['node_modules', 'bower_components', 'jspm_packages']
+      if (config.compilerOptions?.outDir && !config.exclude.includes(config.compilerOptions.outDir)) {
+        config.exclude.push(config.compilerOptions.outDir)
+      }
+      config.exclude.push(webConfig)
+      changed = true
+    }
+  }
+  if (changed) writeJson(configPath, config)
   fs.writeFileSync(path.join(targetDir, 'README.md'), readme({ appId, displayName, starter, targets }))
 
   const installDependencies = shouldInstallDependencies(parsed, io)

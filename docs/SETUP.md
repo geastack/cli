@@ -31,7 +31,7 @@ For ESP32 hardware:
 - Node.js 22 or newer.
 - npm.
 - Python 3.
-- ESP-IDF v6.0.2 (GeaStack's pinned default; see ESP-IDF For ESP32 Targets below).
+- ESP-IDF v6.1.1 (GeaStack's pinned default; see ESP-IDF For ESP32 Targets below).
 - a board alias for your board (`~/.geastack/boards.json` or the project's `.gea/boards.json`, see Board Configuration).
 
 For the Waveshare ESP32-S3 AMOLED board, use
@@ -66,15 +66,14 @@ npm --version
 
 ## ESP-IDF For ESP32 Targets
 
-ESP32 builds use ESP-IDF v6.0.2, and `gea setup` installs or verifies that
+ESP32 builds use ESP-IDF v6.1.1, and `gea setup` installs or verifies that
 release. To install another one instead:
 
 1. `--idf-version <tag>` (e.g. `npx gea setup --esp-idf --idf-version v6.1.0-rc1`)
    names an exact release, a release candidate or a branch.
 2. `GEA_ESP_IDF_VERSION` (same shape) applies when no `--idf-version` is given.
 
-Each build picks the ESP-IDF its board needs: v6.0.2, or 6.2-dev for the
-ESP32-S31. `IDF_PATH` is used only when it names that version. Otherwise the
+All ESP32 targets, including ESP32-S31, build with v6.1.1. `IDF_PATH` is used only when it names that version. Otherwise the
 build ignores it and says so.
 
 Command-line install:
@@ -88,9 +87,9 @@ Equivalent manual install:
 ```sh
 mkdir -p "$HOME/esp"
 cd "$HOME/esp"
-git clone -b v6.0.2 --recursive https://github.com/espressif/esp-idf.git
-cd esp-idf
-./install.sh esp32,esp32s3,esp32p4
+git clone -b v6.1.1 --recursive https://github.com/espressif/esp-idf.git esp-idf-v6.1.1
+cd esp-idf-v6.1.1
+./install.sh esp32,esp32s3,esp32p4,esp32s31
 . ./export.sh
 idf.py --version
 ```
@@ -99,7 +98,7 @@ For every new shell where you build or flash ESP32 firmware, source the export
 script:
 
 ```sh
-. "$HOME/esp/esp-idf/export.sh"
+. "$HOME/esp/esp-idf-v6.1.1/export.sh"
 ```
 
 If ESP-IDF lives somewhere else, either source that location's `export.sh` before
@@ -110,7 +109,7 @@ export GEA_EMBEDDED_IDF_EXPORT="/path/to/esp-idf/export.sh"
 ```
 
 The board script also checks common locations such as `$HOME/esp/esp-idf`,
-`$HOME/esp32/esp-idf`, and `$HOME/esp32/esp-idf-v6.0.2`.
+`$HOME/esp32/esp-idf`, and `$HOME/esp32/esp-idf-v6.1.1`.
 
 Verify through GeaStack:
 

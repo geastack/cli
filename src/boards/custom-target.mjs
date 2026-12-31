@@ -1206,8 +1206,9 @@ export function renderTargetCmake(target, includeDir, appDefines = new Set(), ex
   ]
   const requires = [...new Set([
     ...[display, touch, power, imu, audio, expander, rtc].flatMap((chip) => (chip ? chip.requires : [])),
-    // The motor's pulse timer and the system-timer guard's GPTimer.
-    ...(target.controls.haptics ? ['esp_driver_gptimer'] : [])
+    // The motor guard polls SYSTIMER from a GPTimer interrupt. IDF 6.1
+    // exposes the low-level counter access through esp_hal_systimer.
+    ...(target.controls.haptics ? ['esp_driver_gptimer', 'esp_hal_systimer'] : [])
   ])]
   // Panels whose DMA reads the framebuffer as-is store native RGB565; the QSPI
   // panels take it byte-swapped over the wire.

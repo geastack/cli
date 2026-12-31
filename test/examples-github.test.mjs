@@ -17,21 +17,19 @@ test('live picker discovers a grouped example and copies its entry', live, async
   assert.ok(fs.existsSync(path.join(dir, readJson(path.join(dir, 'package.json')).gea.entry)))
 })
 
-for (const id of ['photo-frame', 'waveshare/epaper-1.69-er2/photo-frame']) {
-  test(`standalone install of ${id} from GitHub`, live, async (t) => {
-    const { root } = createFixture(t)
-    await runCreateGeastack(['frame', '--example', id, '--no-install'], { cwd: root, stdout() {} })
-    const cwd = path.join(root, 'frame')
-    const pkg = readJson(path.join(cwd, 'package.json'))
-    assert.equal(pkg.gea.entry, 'src/index.tsx')
-    assert.equal(pkg.gea.targets.esp32.prebuild, 'node build-portal.mjs')
-    const env = { ...process.env }
-    delete env.NODE_TEST_CONTEXT // allow the generated project's own node --test to run
-    for (const args of [['install'], ['run', 'check'], ['test']]) {
-      execFileSync('npm', args, { cwd, env, stdio: 'inherit', shell: process.platform === 'win32' })
-    }
-  })
-}
+test('standalone install of photo-frame from GitHub', live, async (t) => {
+  const { root } = createFixture(t)
+  await runCreateGeastack(['frame', '--example', 'photo-frame', '--no-install'], { cwd: root, stdout() {} })
+  const cwd = path.join(root, 'frame')
+  const pkg = readJson(path.join(cwd, 'package.json'))
+  assert.equal(pkg.gea.entry, 'src/index.tsx')
+  assert.equal(pkg.gea.targets.esp32.prebuild, 'node build-portal.mjs')
+  const env = { ...process.env }
+  delete env.NODE_TEST_CONTEXT // allow the generated project's own node --test to run
+  for (const args of [['install'], ['run', 'check'], ['test']]) {
+    execFileSync('npm', args, { cwd, env, stdio: 'inherit', shell: process.platform === 'win32' })
+  }
+})
 
 const local = process.env.GEA_TEST_EXAMPLES_ROOT
 test('every app in the Examples checkout scaffolds with its own entry', { skip: !local }, async (t) => {

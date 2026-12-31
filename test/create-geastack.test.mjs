@@ -423,8 +423,9 @@ test('a direct example uses the folder manifest without opening the picker', asy
   const dir = path.join(repo, 'apps/fresh/src')
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(path.join(dir, '../package.json'), JSON.stringify({
-    gea: { name: 'Fresh', entry: 'src/main.ts', targets: { esp32: { prebuild: 'node build.mjs' } } }
+    gea: { name: 'Fresh', entry: 'src/main.ts', targets: { web: true, esp32: { prebuild: 'node build.mjs' } } }
   }))
+  fs.writeFileSync(path.join(dir, '../tsconfig.json'), JSON.stringify({ include: ['**/*.ts'], exclude: ['dist'] }))
   fs.writeFileSync(path.join(dir, 'main.ts'), "import { x } from '../../other/lib'")
   fs.mkdirSync(path.join(repo, 'apps/other'))
   fs.writeFileSync(path.join(repo, 'apps/other/lib.ts'), "export { x } from './value'")
@@ -433,6 +434,7 @@ test('a direct example uses the folder manifest without opening the picker', asy
   await runCreateGeastack(['fresh-copy', '--example', 'fresh', '--no-install'], io)
   const app = path.join(root, 'fresh-copy')
   const manifest = readJson(path.join(app, 'package.json')).gea
+  assert.deepEqual(readJson(path.join(app, 'tsconfig.json')).exclude, ['dist', 'vite.web.config.ts'])
   assert.equal(manifest.entry, 'src/main.ts')
   assert.equal(manifest.targets.esp32.prebuild, 'node build.mjs')
   assert.match(fs.readFileSync(path.join(app, 'src/main.ts'), 'utf8'), /from '..\/apps\/other\/lib'/)

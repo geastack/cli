@@ -196,7 +196,7 @@ function createFakeEspIdf(root, { recordPythonEnv = [] } = {}) {
   fs.mkdirSync(path.join(dir, 'tools', 'cmake'), { recursive: true })
   fs.writeFileSync(path.join(dir, 'tools', 'idf.py'), '# fake idf.py\n')
   fs.writeFileSync(path.join(dir, 'tools', 'idf_tools.py'), '# fake idf_tools.py\n')
-  fs.writeFileSync(path.join(dir, 'tools', 'cmake', 'version.cmake'), 'set(IDF_VERSION_MAJOR 6)\nset(IDF_VERSION_MINOR 0)\nset(IDF_VERSION_PATCH 2)\n')
+  fs.writeFileSync(path.join(dir, 'tools', 'cmake', 'version.cmake'), 'set(IDF_VERSION_MAJOR 6)\nset(IDF_VERSION_MINOR 1)\nset(IDF_VERSION_PATCH 1)\n')
   writeFakeCommand(path.join(pythonEnv, venvBinDir), 'python', {
     bash: `#!/usr/bin/env bash
 log="\${GEA_TEST_CALL_LOG:-/dev/null}"

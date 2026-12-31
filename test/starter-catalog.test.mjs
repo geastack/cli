@@ -35,8 +35,8 @@ test('example paths stay inside the selected repository', () => {
     repo: 'https://github.com/geastack/examples.git', path: 'apps/photo-frame'
   })
   assert.equal(exampleLocation('notification-center/relay').path, 'apps/notification-center/relay')
-  assert.deepEqual(exampleLocation('waveshare/epaper-1.69-er2/photo-frame'), {
-    repo: 'https://github.com/geastack/waveshare.git', path: 'epaper-1.69-er2/photo-frame'
+  assert.deepEqual(exampleLocation('waveshare/epaper-1.69-er2/er2-check'), {
+    repo: 'https://github.com/geastack/waveshare.git', path: 'epaper-1.69-er2/er2-check'
   })
   for (const id of ['../foo', '/root', 'a//b', 'a/../b', 'a/*', '-b', 'C:\\name', 'https://host/project']) {
     assert.throws(() => exampleLocation(id), /Invalid example path/)

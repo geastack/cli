@@ -849,7 +849,7 @@ test('doctor requires npm packages while platform tools are optional', async (t)
   assert.equal(code, 0)
   assert.equal(result.ok, true)
   assert.equal(result.checks.find(check => check.name === '@geastack/targets').ok, true)
-  assert.equal(result.checks.find(check => check.name === 'ESP-IDF v6.0.2').ok, true)
+  assert.equal(result.checks.find(check => check.name === 'ESP-IDF v6.1.1').ok, true)
   assert.equal(result.checks.find(check => check.name === 'ESP-IDF python env').ok, true)
   assert.equal(result.checks.find(check => check.name === 'ninja').ok, true)
   assert.equal(result.checks.find(check => check.name === 'ccache').ok, onPath('ccache', { PATH: `${tools.bin}${path.delimiter}${fixture.env.PATH}` }))
@@ -864,28 +864,15 @@ test('doctor fails closed for invalid board configuration', async (t) => {
   assert.equal(JSON.parse(out.out.join('\n')).ok, false)
 })
 
-test('setup --esp-idf resolves the pinned default (never the stale v6.0.1) and accepts the fixture\'s installed 6.0.2', async (t) => {
+test('setup --esp-idf resolves the pinned default (never the stale v6.0.1) and accepts the fixture\'s installed 6.1.1', async (t) => {
   const fixture = createFixture(t)
-  const s31 = fakeS31EspIdf(fixture)
   const found = await gea(['setup', '--esp-idf'], fixture, { prompt: scriptedPrompt([]) })
   assert.equal(found.code, 0, found.err)
-  assert.match(found.out, /ESP-IDF found: 6\.0\.2 at /)
-  assert.match(found.out, new RegExp(`ESP-IDF 6\\.2-dev for the ESP32-S31 found: 6\\.2\\.0 at ${escapeRegex(s31)}`))
-  assert.doesNotMatch(found.out, /6\.0\.1/)
+  assert.match(found.out, /ESP-IDF found: 6\.1\.1 at /)
+  assert.doesNotMatch(found.out, /master|6\.2-dev/)
 })
 
-test('setup --esp-idf also installs the ESP32-S31\'s ESP-IDF master line next to the stable one', async (t) => {
-  const fixture = createFixture(t)
-  const install = await gea(['setup', '--esp-idf', '--dry-run'], fixture, { prompt: scriptedPrompt([]) })
-  assert.equal(install.code, 0, install.err)
-  assert.match(install.out, /ESP-IDF found: 6\.0\.2 at /, 'the stable install is left alone')
-  const idfDir = path.join(fixture.root, 'esp32', 'esp-idf-v6.2-dev')
-  assert.match(install.out, new RegExp(`${commandText('git', 'clone', '-b', 'master', '--recursive', 'https://github.com/espressif/esp-idf.git', idfDir)}$`, 'm'))
-  const installer = path.join(idfDir, process.platform === 'win32' ? 'install.bat' : 'install.sh')
-  assert.match(install.out, new RegExp(`${commandText(installer, 'esp32s31')}$`, 'm'))
-})
-
-test('an explicit master install gets the ESP32-S31 tools too, and skips the separate S31 line', async (t) => {
+test('an explicit master install includes the ESP32-S31 tools', async (t) => {
   const fixture = createFixture(t)
   const idfDir = path.join(fixture.root, 'esp-idf-v6.2-dev')
   const install = await gea(['setup', '--esp-idf', '--idf-version', 'master', '--idf-dir', idfDir, '--dry-run'], fixture, {
@@ -901,7 +888,6 @@ test('an explicit master install gets the ESP32-S31 tools too, and skips the sep
 test('setup wizard: --idf-version overrides GEA_ESP_IDF_VERSION, which overrides the pin, and the menu describes the resolved version', async (t) => {
   const fixture = createFixture(t)
   const out = capture()
-  fakeS31EspIdf(fixture)
   const prompt = scriptedPrompt(['4']) // "Only install/check ESP-IDF toolchain"
   const code = await runGea(['setup'], {
     ...out.io,
@@ -911,7 +897,7 @@ test('setup wizard: --idf-version overrides GEA_ESP_IDF_VERSION, which overrides
   })
   assert.equal(code, 0)
   assert.match(prompt.questions.join('\n'), /Installs or verifies ESP-IDF v6\.0\.0\./)
-  assert.match(out.out.join('\n'), /ESP-IDF found: 6\.0\.2 at /, 'an installed 6.0.2 still satisfies a v6.0.0 floor')
+  assert.match(out.out.join('\n'), /ESP-IDF found: 6\.1\.1 at /, 'an installed 6.1.1 still satisfies a v6.0.0 floor')
 
   // --idf-version takes precedence over GEA_ESP_IDF_VERSION.
   const winner = await gea(['setup', '--esp-idf', '--idf-version', 'v6.0.4'], fixture, {
@@ -919,37 +905,53 @@ test('setup wizard: --idf-version overrides GEA_ESP_IDF_VERSION, which overrides
     env: { ...fixture.env, GEA_ESP_IDF_VERSION: 'v9.9.9' }
   })
   assert.equal(winner.code, 0, winner.err)
-  assert.match(winner.out, /ESP-IDF found: 6\.0\.2 at /, 'v6.0.4 shares 6.0.2\'s major.minor, so it is still accepted')
+  assert.match(winner.out, /ESP-IDF found: 6\.1\.1 at /, 'v6.0.4 is below 6.1.1, so it is still accepted')
 })
 
 test('setup installs the release builds look for, and does not accept a newer one in its place', async (t) => {
   const fixture = createFixture(t)
-  fakeS31EspIdf(fixture)
   const out = capture()
   const prompt = scriptedPrompt(['4'])
   const code = await runGea(['setup'], { ...out.io, prompt, cwd: fixture.appDir, env: fixture.env })
   assert.equal(code, 0)
-  assert.match(prompt.questions.join('\n'), /Installs or verifies ESP-IDF v6\.0\.2\./)
-  assert.match(out.out.join('\n'), /ESP-IDF found: 6\.0\.2 at /)
+  assert.match(prompt.questions.join('\n'), /Installs or verifies ESP-IDF v6\.1\.1\./)
+  assert.match(out.out.join('\n'), /ESP-IDF found: 6\.1\.1 at /)
 
   // Only a newer release installed where builds search: none would pick it,
   // so setup says what it found and clones the pin.
   const newer = createFixture(t)
   fs.rmSync(path.join(newer.root, 'esp-idf'), { recursive: true })
-  const dir = path.join(newer.root, 'esp32', 'esp-idf-v6.1.1')
+  const dir = path.join(newer.root, 'esp32', 'esp-idf-v6.1.2')
   fs.mkdirSync(path.join(dir, 'tools', 'cmake'), { recursive: true })
   fs.writeFileSync(path.join(dir, 'tools', 'idf.py'), '# fake idf.py\n')
-  fs.writeFileSync(path.join(dir, 'tools', 'cmake', 'version.cmake'), 'set(IDF_VERSION_MAJOR 6)\nset(IDF_VERSION_MINOR 1)\nset(IDF_VERSION_PATCH 1)\n')
+  fs.writeFileSync(path.join(dir, 'tools', 'cmake', 'version.cmake'), 'set(IDF_VERSION_MAJOR 6)\nset(IDF_VERSION_MINOR 1)\nset(IDF_VERSION_PATCH 2)\n')
+  const previous = path.join(newer.root, 'esp', 'esp-idf')
+  fs.mkdirSync(previous, { recursive: true })
+  fs.writeFileSync(path.join(previous, 'install.sh'), '')
   const install = await gea(['setup', '--esp-idf', '--dry-run'], newer, {
     prompt: scriptedPrompt([]),
     env: { ...newer.env, IDF_PATH: '', HOME: newer.root, USERPROFILE: newer.root }
   })
   assert.equal(install.code, 0, install.err)
-  assert.doesNotMatch(install.out, /ESP-IDF found: 6\.1\.1/)
-  assert.match(install.out, /git clone -b v6\.0\.2 /)
+  assert.doesNotMatch(install.out, /ESP-IDF found: 6\.1\.2/)
+  assert.match(install.out, /git clone -b v6\.1\.1 /)
+  assert.ok(install.out.includes(path.join(newer.root, 'esp', 'esp-idf-v6.1.1')))
+  assert.match(install.out, /esp32,esp32s3,esp32p4,esp32s31/)
+  assert.doesNotMatch(install.out, /git clone -b master/)
 })
 
-test('setup wizard reinstalls when the resolved target outgrows what is installed, cloning the resolved tag', async (t) => {
+test('setup omits S31 tools when explicitly installing the previous SDK', async (t) => {
+  const fixture = createFixture(t)
+  const idfDir = path.join(fixture.root, 'esp-idf-v6.0.2')
+  const install = await gea(['setup', '--esp-idf', '--idf-version', 'v6.0.2', '--idf-dir', idfDir, '--dry-run'], fixture, {
+    prompt: scriptedPrompt([])
+  })
+  assert.equal(install.code, 0, install.err)
+  assert.match(install.out, /esp32,esp32s3,esp32p4$/m)
+  assert.doesNotMatch(install.out, /esp32s31/)
+})
+
+test('setup wizard clones the requested tag into an explicit directory', async (t) => {
   const fixture = createFixture(t)
   const idfDir = path.join(fixture.root, 'esp-idf-v6.1.0')
   const install = await gea(['setup', '--esp-idf', '--idf-version', 'v6.1.0', '--idf-dir', idfDir, '--dry-run'], fixture, {
@@ -959,19 +961,9 @@ test('setup wizard reinstalls when the resolved target outgrows what is installe
   assert.match(install.out, new RegExp(`${commandText('git', 'clone', '-b', 'v6.1.0', '--recursive', 'https://github.com/espressif/esp-idf.git', idfDir)}$`, 'm'))
   // ESP-IDF's installer is install.bat on Windows.
   const installer = path.join(idfDir, process.platform === 'win32' ? 'install.bat' : 'install.sh')
-  assert.match(install.out, new RegExp(`${commandText(installer, 'esp32,esp32s3,esp32p4')}$`, 'm'))
+  assert.match(install.out, new RegExp(`${commandText(installer, 'esp32,esp32s3,esp32p4,esp32s31')}$`, 'm'))
   assert.match(install.out, new RegExp(`ESP-IDF installed at ${escapeRegex(idfDir)}$`, 'm'))
 })
-
-// An installed 6.2-dev checkout where the build looks for the ESP32-S31's
-// ESP-IDF; the fixture's IDF_PYTHON_ENV_PATH stands in for its tool venv.
-function fakeS31EspIdf(fixture) {
-  const dir = path.join(fixture.root, 'esp32', 'esp-idf-v6.2-dev')
-  fs.mkdirSync(path.join(dir, 'tools', 'cmake'), { recursive: true })
-  fs.writeFileSync(path.join(dir, 'tools', 'idf.py'), '# fake idf.py\n')
-  fs.writeFileSync(path.join(dir, 'tools', 'cmake', 'version.cmake'), 'set(IDF_VERSION_MAJOR 6)\nset(IDF_VERSION_MINOR 2)\nset(IDF_VERSION_PATCH 0)\n')
-  return dir
-}
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
