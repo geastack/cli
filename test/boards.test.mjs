@@ -591,7 +591,7 @@ test('the ESP-Mosaico composes on the esp32-s31 base and brings its own code as 
   assert.throws(() => compose((d) => { d.extension = '../other-board' }), /extension must name a folder beside the definition/)
 
   const cmake = renderTargetCmake(compose(), '/out', new Set(), extension)
-  assert.ok(cmake.includes(`set(GEA_CUSTOM_TARGET_EXTENSION_DIR "${extension}")`))
+  assert.ok(cmake.includes(`set(GEA_CUSTOM_TARGET_EXTENSION_DIR "${extension.split(path.sep).join('/')}")`))
   assert.match(cmake, /set\(GEA_CUSTOM_QSPI_PCLK_HZ 80000000\)/)
   assert.match(cmake, /set\(GEA_CUSTOM_TARGET_CSS_DEVICE_PIXEL_RATIO "1\.5"\)/)
   for (const define of [

@@ -131,7 +131,7 @@ export function writeSdk({ sdk, buildConfig, exportsText, homeAbiText = '', comp
     abi: sdk.abi,
     board: sdk.board,
     created: new Date().toISOString(),
-    compiler: path.basename(compiler),
+    compiler: path.win32.basename(compiler),
     // Where ESP-IDF's tools keep it, relative to their tools folder
     // ("xtensa-esp-elf/esp-15.2.0_20251204/xtensa-esp-elf/bin"): never this
     // machine's absolute path.
@@ -208,7 +208,9 @@ export function loadSdk(file, cacheRoot) {
 // The SDK's compiler on this machine: where it was, else on PATH, else in
 // the ESP-IDF tools folder.
 function toolRelativeDir(compiler) {
-  const parts = path.dirname(compiler).split(path.sep)
+  // CMake can mix native Windows paths and forward slashes in one command.
+  // The win32 parser accepts both, including a POSIX toolchain path.
+  const parts = path.win32.dirname(compiler).split(/[\\/]/)
   const at = parts.lastIndexOf('tools')
   return at >= 0 ? parts.slice(at + 1).join('/') : ''
 }

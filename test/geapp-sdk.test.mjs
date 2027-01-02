@@ -33,6 +33,18 @@ test('an SDK carries the headers under its include dirs, with no absolute paths'
   assert.ok(names.every((name) => /\.(h|hpp|hh|hxx|inc|ipp|tcc|def)$/.test(name)))
 })
 
+test('a mixed-separator CMake compiler path records only the portable tool location', () => {
+  const { bytes } = writeSdk({
+    sdk: { abi: 'abc', board: 'b' },
+    compiler: 'D:\\Dev Kit/tools\\xtensa-esp-elf/esp-15\\xtensa-esp-elf/bin\\xtensa-esp32s3-elf-g++.exe',
+    buildConfig: {}, exportsText: '', flags: [], roots: []
+  })
+  const { meta } = readSdk(bytes)
+  assert.equal(meta.compiler, 'xtensa-esp32s3-elf-g++.exe')
+  assert.equal(meta.compilerTool, 'xtensa-esp-elf/esp-15/xtensa-esp-elf/bin')
+  assert.ok(!JSON.stringify(meta).includes('Dev Kit'))
+})
+
 test('the compiler is found in the ESP-IDF tools folder by its recorded tool path', () => {
   const tools = path.resolve(here, 'fixtures-none')
   assert.throws(() => findCompiler({ compiler: 'no-such-g++', compilerTool: 'x/y' }, { env: { PATH: '', IDF_TOOLS_PATH: tools } }), /needs no-such-g\+\+/)
